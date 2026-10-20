@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this extension, please cite it as below."
+title: "duckdb-ml: Columnar-Native Machine Learning for DuckDB in Pure Rust"
+authors:
+  - family-names: "Li"
+    given-names: "Hongyan"
+repository-code: "https://github.com/alitrack/duckdb-ml"
+url: "https://community-extensions.duckdb.org/extensions/ml.html"
+abstract: >-
+  A lightweight, columnar-native ML extension for DuckDB: training and
+  inference for 34 algorithms in pure Rust with zero Python dependencies,
+  including model deployment and rollback, snapshots, and AutoML
+  comparison.
+keywords:
+  - DuckDB
+  - machine learning
+  - in-database analytics
+  - Rust
+  - columnar execution
+license: MIT
+type: software
+version: 0.2.0
+date-released: "2026-08-18"
