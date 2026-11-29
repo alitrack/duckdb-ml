@@ -11,7 +11,7 @@
 
 use crate::model::global_registry;
 use duckdb::{
-    core::{DataChunkHandle, LogicalTypeHandle},
+    core::{DataChunkHandle, LogicalTypeHandle, LogicalTypeId},
     vtab::{arrow::record_batch_to_duckdb_data_chunk, BindInfo, InitInfo, TableFunctionInfo, VTab},
     Result,
 };
@@ -52,6 +52,17 @@ impl VTab for DeployFn {
         } else {
             model_name.clone()
         };
+
+        // Declare result columns (must match the RecordBatch schema in func()).
+        bind.add_result_column(
+            "model_name",
+            LogicalTypeHandle::from(LogicalTypeId::Varchar),
+        );
+        bind.add_result_column("model_key", LogicalTypeHandle::from(LogicalTypeId::Varchar));
+        bind.add_result_column("algorithm", LogicalTypeHandle::from(LogicalTypeId::Varchar));
+        bind.add_result_column("strategy", LogicalTypeHandle::from(LogicalTypeId::Varchar));
+        bind.add_result_column("success", LogicalTypeHandle::from(LogicalTypeId::Boolean));
+        bind.add_result_column("error", LogicalTypeHandle::from(LogicalTypeId::Varchar));
 
         let registry = global_registry();
 
@@ -134,6 +145,9 @@ impl VTab for DeployFn {
     }
 
     fn parameters() -> Option<Vec<LogicalTypeHandle>> {
-        None
+        Some(vec![
+            LogicalTypeHandle::from(LogicalTypeId::Varchar),
+            LogicalTypeHandle::from(LogicalTypeId::Varchar),
+        ])
     }
 }
