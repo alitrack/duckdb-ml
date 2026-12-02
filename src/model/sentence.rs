@@ -141,9 +141,9 @@ impl VTab for LoadSentenceFn {
 
     fn bind(bind: &BindInfo) -> Result<Self::BindData, Box<dyn Error>> {
         let n = bind.get_parameter_count();
-        if n < 3 {
+        if n < 4 {
             return Err(
-                "ml_load_sentence requires: name, model_path, tokenizer_path [, max_len]".into(),
+                "ml_load_sentence requires: name, model_path, tokenizer_path, max_len".into(),
             );
         }
         let name: String = bind.get_parameter(0).to_string();

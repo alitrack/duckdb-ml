@@ -4,6 +4,8 @@ PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 EXTENSION_NAME=ml
 USE_UNSTABLE_C_API=0
+# NOTE: Cargo.toml pins duckdb = "~1.10504.0" (DuckDB 1.5.4 ABI); the extension is
+# published against 1.5.6. Same 1.5.x ABI line, no known break — kept deliberately.
 TARGET_DUCKDB_VERSION=v1.5.6
 
 SKIP_TESTS=1

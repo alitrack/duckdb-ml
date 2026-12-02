@@ -496,10 +496,15 @@ fn serialize_tree_json(tree: &TreeNode, tree_id: usize, learning_rate: f64) -> S
                 }
             }
             SerNode::Leaf { weight } => {
-                base_weights[i] = *weight;
-                // XGBoost JSON semantics: leaves live in split_conditions
-                // (post-shrinkage); base_weights mirrors the raw weight.
+                // XGBoost JSON semantics: split_conditions carries the post-shrinkage
+                // leaf value; base_weights is the pre-shrinkage weight (leaf / eta),
+                // which strict external parsers read back.
                 split_conditions[i] = *weight;
+                base_weights[i] = if learning_rate > 0.0 {
+                    *weight / learning_rate
+                } else {
+                    *weight
+                };
             }
         }
     }

@@ -211,6 +211,14 @@ mod tests {
     }
 
     #[test]
+    fn test_load_xgboost_rejects_tree_info_length_mismatch() {
+        // one tree declared, three tree_info entries -> must be rejected by the loader
+        let json = make_xgb_json().replace("\"tree_info\":[0]", "\"tree_info\":[0,0,0]");
+        let res = XgbModelWrapper::new(json.into_bytes());
+        assert!(res.is_err(), "tree_info length mismatch must be rejected");
+    }
+
+    #[test]
     fn test_load_xgboost_from_bytes() {
         let json = make_xgb_json();
         let model = XgbModelWrapper::new(json.into_bytes()).unwrap();
