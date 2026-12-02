@@ -27,6 +27,9 @@ pub mod xgboost;
 #[cfg(feature = "onnx")]
 pub mod onnx;
 
+#[cfg(feature = "onnx")]
+pub mod sentence;
+
 pub use registry::global_registry;
 pub use registry::ModelRegistry;
 

@@ -17,6 +17,8 @@ thiserror = "2"
 
 # Optional ONNX support
 ort = { version = "2.0.0-rc.12", optional = true }
+# Sentence tokenizer for in-process text embedding (HF-compatible WordPiece/etc.)
+tokenizers = { version = "0.21.4", optional = true }
 sha2 = "0.11.0"
 linfa-clustering = "0.8.1"
 ndarray = "0.16"
@@ -25,7 +27,7 @@ linfa-svm = { version = "0.8.1", features = ["serde"] }
 
 [features]
 default = []
-onnx = ["dep:ort"]
+onnx = ["dep:ort", "dep:tokenizers"]
 
 [lib]
 name = "ml"

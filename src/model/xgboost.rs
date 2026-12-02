@@ -37,7 +37,9 @@ impl XgbTree {
         let mut nid = 0i32;
         loop {
             if self.left_children[nid as usize] == -1 && self.right_children[nid as usize] == -1 {
-                return self.base_weights[nid as usize];
+                // XGBoost JSON semantics: split_conditions holds the post-shrinkage
+                // leaf value (base_weights is pre-shrinkage = split_conditions/η).
+                return self.split_conditions[nid as usize];
             }
             let f = self.split_indices[nid as usize] as usize;
             let t = self.split_conditions[nid as usize];
@@ -354,16 +356,16 @@ mod tests {
                                 "left_children": [1, -1, -1],
                                 "right_children": [2, -1, -1],
                                 "split_indices": [0, 0, 0],
-                                "split_conditions": [0.5, 0.0, 0.0],
-                                "base_weights": [0.0, -1.0, 2.0],
+                                "split_conditions": [0.5, -1.0, 2.0],
+                                "base_weights": [9.9, -10.0, 20.0],
                                 "default_left": [0, 0, 0]
                             },
                             {
                                 "left_children": [-1, -1],
                                 "right_children": [-1, -1],
                                 "split_indices": [0, 0],
-                                "split_conditions": [0.0, 0.0],
-                                "base_weights": [1.5, 1.5],
+                                "split_conditions": [1.5, 1.5],
+                                "base_weights": [15.0, 15.0],
                                 "default_left": [0, 0]
                             }
                         ]
@@ -406,7 +408,7 @@ mod tests {
                 vec![base, base + 1.0, base + 2.0]
             })
             .collect();
-        let expected = [27.8, 27.8, 33.6125, 36.3875, 42.2, 42.2];
+        let expected = [15.0459, 15.6753, 19.9134, 22.5866, 26.8247, 27.4541];
 
         for (i, (row, &exp)) in x.iter().zip(expected.iter()).enumerate() {
             let pred = model.predict(row).unwrap();

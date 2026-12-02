@@ -207,7 +207,7 @@ mod tests {
 
     /// Minimal valid XGBoost JSON for testing (752 bytes, 1 tree, 2 features)
     fn make_xgb_json() -> String {
-        r#"{"version":[2,0,0],"learner":{"gradient_booster":{"name":"gbtree","model":{"gbtree_model_param":{"num_trees":"1","num_features":"2"},"trees":[{"base_weights":[-0.5,0.5,-1.0],"categories":[],"categories_nodes":[],"categories_segments":[],"categories_sizes":[],"default_left":[false,false,false],"id":0,"left_children":[-1,-1,-1],"loss_changes":[0.0,0.0,0.0],"parents":[2147483647,0,0],"right_children":[-1,-1,-1],"split_conditions":[-0.5,0.5,0.0],"split_indices":[0,1,0],"split_type":[0,0,0],"sum_hessian":[0.0,0.0,0.0],"tree_param":{"num_deleted":"0","num_feature":"2","num_nodes":"3","size_leaf_vector":"0"}}],"tree_info":[0,0,0]}},"learner_model_param":{"base_score":"5E-1","num_class":"0","num_feature":"2"},"objective":{"name":"reg:squarederror"}}}"#.to_string()
+        r#"{"version":[2,0,0],"learner":{"gradient_booster":{"name":"gbtree","model":{"gbtree_model_param":{"num_trees":"1","num_features":"2"},"trees":[{"base_weights":[-0.5,0.5,-1.0],"categories":[],"categories_nodes":[],"categories_segments":[],"categories_sizes":[],"default_left":[false,false,false],"id":0,"left_children":[-1,-1,-1],"loss_changes":[0.0,0.0,0.0],"parents":[2147483647,0,0],"right_children":[-1,-1,-1],"split_conditions":[-0.5,0.5,0.0],"split_indices":[0,1,0],"split_type":[0,0,0],"sum_hessian":[0.0,0.0,0.0],"tree_param":{"num_deleted":"0","num_feature":"2","num_nodes":"3","size_leaf_vector":"0"}}],"tree_info":[0]}},"learner_model_param":{"base_score":"5E-1","num_class":"0","num_feature":"2"},"objective":{"name":"reg:squarederror"}}}"#.to_string()
     }
 
     #[test]

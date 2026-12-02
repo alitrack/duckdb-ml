@@ -31,6 +31,8 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     con.register_table_function::<load::LoadXgbFn>("ml_load_xgboost")?;
     #[cfg(feature = "onnx")]
     con.register_table_function::<load::LoadOnnxFn>("ml_load_onnx")?;
+    #[cfg(feature = "onnx")]
+    con.register_table_function::<model::sentence::LoadSentenceFn>("ml_load_sentence")?;
     con.register_table_function::<api::ListModelsFn>("ml_list_models")?;
 
     // v0.10: version management + AutoML
@@ -50,6 +52,9 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     // v0.14: embedding capability (AD-001)
     #[cfg(feature = "onnx")]
     con.register_scalar_function::<embed::EmbedFn>("ml_embed")?;
+    // AD-003: in-process sentence embedding (tokenize + ONNX encoder)
+    #[cfg(feature = "onnx")]
+    con.register_scalar_function::<model::sentence::EmbedSentenceFn>("ml_embed_sentence")?;
     con.register_scalar_function::<embed::SimilarityFn>("ml_similarity_value")?;
     con.register_scalar_function::<assoc_rules::AssocRulesFn>("ml_assoc_rules")?;
     con.register_scalar_function::<metrics::MetricsFn>("ml_metrics")?;
