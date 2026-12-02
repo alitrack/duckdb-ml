@@ -43,7 +43,7 @@ SELECT ml_assoc_rules(
     0.6);  -- min_confidence (fraction)
 ```
 
-## Algorithms (28)
+## Algorithms (34)
 
 | Category | Algorithms |
 |----------|-----------|
@@ -407,6 +407,29 @@ Result JSON: `{"results":[{"row_id":1,"score":0.99},...],"scanned":N,
 - **External Models** — load ONNX and pre-trained XGBoost JSON files
 - **34 algorithms** — linear, trees, boosting, neural, distance, bayesian, clustering, dim reduction
 
+## Release notes
+
+**v0.2.2** (2026-12-02)
+
+- **fix(xgboost):** leaf values are read from `split_conditions` (post-shrinkage), not
+  `base_weights`. Models trained with `learning_rate < 1.0` previously predicted at the
+  wrong magnitude; loading the same JSON now returns the values XGBoost itself would.
+- **fix(xgboost export):** our own trainer writes `base_weights` as the pre-shrinkage
+  weight (`leaf / eta`) and `split_conditions` as the post-shrinkage value, so files we
+  emit match XGBoost JSON semantics for external parsers while round-tripping through
+  `ml_load_xgboost` unchanged.
+- **test(loader):** negative test for a `tree_info` / `trees` length mismatch.
+- **feat(onnx):** `ml_load_sentence` and `ml_embed_sentence` (tokenizer + encoder,
+  behind the `onnx` feature); `embed_tokens` helper in the ONNX runtime module.
+- **build:** local `TARGET_DUCKDB_VERSION` aligned with the CI channel (v1.5.4) that
+  produces the published binaries.
+- **docs:** algorithm count corrected to 34, test count to 201.
+
+**v0.2.1** (2026-11-29)
+
+- Restored table-function parameter signatures (six functions had regressed to
+  zero-argument registration) and the `ml_deploy` result columns.
+
 ## Architecture
 
 ```mermaid
@@ -448,7 +471,7 @@ SELECT duckdb_ml();
 ## Development
 
 ```bash
-cargo test --lib     # 36 tests
+cargo test --lib     # 201 tests
 cargo clippy -- -D warnings
 cargo fmt
 ```

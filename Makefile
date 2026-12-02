@@ -4,9 +4,9 @@ PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 EXTENSION_NAME=ml
 USE_UNSTABLE_C_API=0
-# NOTE: Cargo.toml pins duckdb = "~1.10504.0" (DuckDB 1.5.4 ABI); the extension is
-# published against 1.5.6. Same 1.5.x ABI line, no known break — kept deliberately.
-TARGET_DUCKDB_VERSION=v1.5.6
+# Target must match .github/workflows/MainDistributionPipeline.yml (duckdb_version:
+# v1.5.4) — the published binaries come from CI, so local builds use the same ABI.
+TARGET_DUCKDB_VERSION=v1.5.4
 
 SKIP_TESTS=1
 
