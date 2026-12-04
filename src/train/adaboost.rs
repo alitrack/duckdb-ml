@@ -85,16 +85,20 @@ fn fit_stump(x: &[Vec<f64>], y: &[f64], w: &[f64]) -> (Stump, f64) {
 /// - `x`: n_samples × n_features
 /// - `y`: original labels (two distinct values)
 /// - `n_estimators`: boosting rounds
-pub fn train(x: &[Vec<f64>], y: &[f64], n_estimators: usize) -> AdaBoostResult {
+pub fn train(x: &[Vec<f64>], y: &[f64], n_estimators: usize) -> Result<AdaBoostResult, String> {
     let n = x.len();
-    assert!(n > 0, "empty dataset");
+    if n == 0 {
+        return Err("adaboost: empty dataset".into());
+    }
     let classes: Vec<f64> = {
         let mut c: Vec<f64> = y.to_vec();
         c.sort_by(|a, b| a.partial_cmp(b).unwrap());
         c.dedup();
         c
     };
-    assert_eq!(classes.len(), 2, "adaboost requires exactly 2 classes");
+    if classes.len() != 2 {
+        return Err(format!("adaboost: requires exactly 2 classes, got {}", classes.len()));
+    }
 
     let (cneg, cpos) = (classes[0], classes[1]);
     let yb: Vec<f64> = y
@@ -130,11 +134,11 @@ pub fn train(x: &[Vec<f64>], y: &[f64], n_estimators: usize) -> AdaBoostResult {
         alphas.push(alpha);
     }
 
-    AdaBoostResult {
+    Ok(AdaBoostResult {
         stumps,
         alphas,
         classes,
-    }
+    })
 }
 
 /// Ensemble prediction: sign(Σ α·h) mapped back to original class labels.
