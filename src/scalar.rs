@@ -157,7 +157,7 @@ impl VArrowScalar for SmoteFn {
         let y: Vec<f64> = serde_json::from_str(y_json)
             .map_err(|e| format!("Invalid labels JSON: {e}"))?;
 
-        let result = crate::train::smote::smote(&x, &y, k as usize, dup_ratio);
+        let result = crate::train::smote::smote(&x, &y, k as usize, dup_ratio)?;
         let out_json = serde_json::json!({
             "x": result.synthetic_x,
             "y": result.synthetic_y,
