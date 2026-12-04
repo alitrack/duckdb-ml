@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn bincode_roundtrip() {
         let (x, y) = separable();
-        let r = adaboost::train(&x, &y, 3);
+        let r = adaboost::train(&x, &y, 3).unwrap();
         let m = AdaBoostModel::new(&r, 2, x.len());
         let bytes = MlModel::serialize(&m).unwrap();
         let back = <AdaBoostModel as MlModel>::deserialize(&bytes).unwrap();

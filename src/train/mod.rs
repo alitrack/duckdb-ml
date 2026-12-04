@@ -410,7 +410,8 @@ pub fn train(
         }
         Algorithm::AdaBoost => {
             let n_estimators = params.get("n_estimators").copied().unwrap_or(50.0) as usize;
-            let result = adaboost::train(x, y, n_estimators);
+            let result = adaboost::train(x, y, n_estimators)
+                .map_err(|e| -> Box<dyn Error> { format!("adaboost: {e}").into() })?;
             let n_feats = if x.is_empty() { 0 } else { x[0].len() };
             let m =
                 crate::model::adaboost::AdaBoostModel::new(&result, n_feats, x.len());
