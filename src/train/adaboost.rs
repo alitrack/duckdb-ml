@@ -178,10 +178,10 @@ mod tests {
         let (x, y) = separable();
         // diagonal half-plane: a single axis-aligned stump caps at ~75%
         // (x>0 or y>0 cuts half the positives); boosting must push it higher
-        let r1 = train(&x, &y, 1);
+        let r1 = train(&x, &y, 1).unwrap();
         let acc1 = accuracy(&r1, &x, &y);
         assert!(acc1 < 0.9, "single stump should NOT separate diagonal plane");
-        let r30 = train(&x, &y, 30);
+        let r30 = train(&x, &y, 30).unwrap();
         let acc30 = accuracy(&r30, &x, &y);
         assert!(
             acc30 > acc1 + 0.05 && acc30 >= 0.9,
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn alphas_are_positive() {
         let (x, y) = separable();
-        let r = train(&x, &y, 5);
+        let r = train(&x, &y, 5).unwrap();
         for a in &r.alphas {
             assert!(*a > 0.0);
         }
@@ -212,7 +212,7 @@ mod tests {
     #[test]
     fn predict_maps_to_original_labels() {
         let (x, y) = separable();
-        let r = train(&x, &y, 3);
+        let r = train(&x, &y, 3).unwrap();
         for &v in &y {
             assert!(r.classes.contains(&v));
         }

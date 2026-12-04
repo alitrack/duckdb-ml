@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn feature_count_check() {
         let (x, y) = separable();
-        let r = adaboost::train(&x, &y, 2);
+        let r = adaboost::train(&x, &y, 2).unwrap();
         let m = AdaBoostModel::new(&r, 2, x.len());
         assert!(m.predict(&[1.0]).is_err());
     }
