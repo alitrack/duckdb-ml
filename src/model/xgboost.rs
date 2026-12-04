@@ -393,6 +393,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires /tmp/xgb_model.json generated manually by a python script; not available on fresh machines or CI"]
     fn test_xgb_regression_roundtrip() {
         // Parse the real xgb model
         let json_bytes = std::fs::read("/tmp/xgb_model.json")
