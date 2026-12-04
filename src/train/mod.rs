@@ -427,6 +427,14 @@ pub fn train(
         }
         Algorithm::KNNRegressor => {
             let k = params.get("k").copied().unwrap_or(5.0) as usize;
+            if k == 0 || k > x.len() {
+                return Err(format!(
+                    "knn: k must be between 1 and the number of training samples ({}), got {}",
+                    x.len(),
+                    k
+                )
+                .into());
+            }
             let model = crate::model::knn::KnnModel::new(
                 x.to_vec(),
                 y.to_vec(),
@@ -445,6 +453,14 @@ pub fn train(
         }
         Algorithm::KNNClassifier => {
             let k = params.get("k").copied().unwrap_or(5.0) as usize;
+            if k == 0 || k > x.len() {
+                return Err(format!(
+                    "knn: k must be between 1 and the number of training samples ({}), got {}",
+                    x.len(),
+                    k
+                )
+                .into());
+            }
             let model = crate::model::knn::KnnModel::new(
                 x.to_vec(),
                 y.to_vec(),
