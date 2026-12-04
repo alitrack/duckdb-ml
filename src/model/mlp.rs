@@ -36,7 +36,7 @@ impl MlpModel {
                 num_samples: 0,
                 r_squared,
                 mse,
-                coefficients_count: weights.w1.len() * weights.w1[0].len()
+                coefficients_count: weights.w1.len() * weights.input_size
                     + weights.b1.len()
                     + weights.w2.len()
                     + 1,
@@ -104,7 +104,7 @@ impl MlModel for MlpModel {
                 num_samples: 0,
                 r_squared: None,
                 mse: None,
-                coefficients_count: weights.w1.len() * weights.w1[0].len()
+                coefficients_count: weights.w1.len() * weights.input_size
                     + weights.b1.len()
                     + weights.w2.len()
                     + 1,
