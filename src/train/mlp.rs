@@ -20,6 +20,21 @@ pub fn train_mlp(
     if n < 2 {
         return Err("Need at least 2 samples".into());
     }
+    if hidden_size == 0 {
+        return Err("mlp: hidden_size must be >= 1".into());
+    }
+    if lr <= 0.0 {
+        return Err("mlp: lr must be > 0".into());
+    }
+    if !(0.0..=1.0).contains(&momentum) {
+        return Err("mlp: momentum must be in [0, 1]".into());
+    }
+    if iterations == 0 {
+        return Err("mlp: iterations must be >= 1".into());
+    }
+    if batch_size == 0 {
+        return Err("mlp: batch_size must be >= 1".into());
+    }
 
     // Xavier initialization
     let scale = (2.0 / input_size as f64).sqrt();
