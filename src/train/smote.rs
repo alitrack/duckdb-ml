@@ -55,9 +55,17 @@ fn dist2(a: &[f64], b: &[f64]) -> f64 {
 /// - `y`: class labels (the least frequent class is oversampled)
 /// - `k`: neighbors to consider (clamped to minority size − 1)
 /// - `dup_ratio`: number of synthetic samples = floor(minority · dup_ratio)
-pub fn smote(x: &[Vec<f64>], y: &[f64], k: usize, dup_ratio: f64) -> SmoteResult {
-    assert_eq!(x.len(), y.len(), "x/y length mismatch");
-    assert!(!x.is_empty(), "empty dataset");
+pub fn smote(x: &[Vec<f64>], y: &[f64], k: usize, dup_ratio: f64) -> Result<SmoteResult, String> {
+    if x.len() != y.len() {
+        return Err(format!(
+            "smote: x/y length mismatch: {} features rows vs {} target values",
+            x.len(),
+            y.len()
+        ));
+    }
+    if x.is_empty() {
+        return Err("smote: empty dataset".into());
+    }
 
     // minority class = least frequent
     let mut classes: Vec<f64> = y.to_vec();
@@ -70,6 +78,11 @@ pub fn smote(x: &[Vec<f64>], y: &[f64], k: usize, dup_ratio: f64) -> SmoteResult
         .min_by_key(|(i, _)| counts[*i])
         .unwrap();
     let minority_count = counts[mi];
+    if minority_count < 2 {
+        return Err(format!(
+            "smote: minority class needs at least 2 samples to interpolate, got {minority_count}"
+        ));
+    }
 
     let indices: Vec<usize> = (0..x.len()).filter(|&i| y[i] == minority_label).collect();
     let n_min = indices.len();
@@ -107,14 +120,14 @@ pub fn smote(x: &[Vec<f64>], y: &[f64], k: usize, dup_ratio: f64) -> SmoteResult
         synthetic_y.push(minority_label);
     }
 
-    SmoteResult {
+    Ok(SmoteResult {
         synthetic_x,
         synthetic_y,
         minority_label,
         minority_before: minority_count,
         total_before: x.len(),
         total_after: x.len() + n_synth,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -139,7 +152,7 @@ mod tests {
     #[test]
     fn synthesizes_expected_count() {
         let (x, y) = imbalanced();
-        let r = smote(&x, &y, 5, 1.0);
+        let r = smote(&x, &y, 5, 1.0).unwrap();
         assert_eq!(r.minority_before, 10);
         assert_eq!(r.synthetic_x.len(), 10); // dup_ratio 1.0 → 10 new
         assert_eq!(r.synthetic_y, vec![1.0; 10]);
@@ -150,7 +163,7 @@ mod tests {
     #[test]
     fn synthetic_points_lie_near_minority_cluster() {
         let (x, y) = imbalanced();
-        let r = smote(&x, &y, 5, 2.0);
+        let r = smote(&x, &y, 5, 2.0).unwrap();
         assert_eq!(r.synthetic_x.len(), 20);
         for row in &r.synthetic_x {
             // interpolation between minority points (near (5,5)) — far from majority (0,0)
@@ -163,8 +176,8 @@ mod tests {
     #[test]
     fn deterministic_output() {
         let (x, y) = imbalanced();
-        let a = smote(&x, &y, 5, 3.0);
-        let b = smote(&x, &y, 5, 3.0);
+        let a = smote(&x, &y, 5, 3.0).unwrap();
+        let b = smote(&x, &y, 5, 3.0).unwrap();
         assert_eq!(a.synthetic_x, b.synthetic_x);
         assert_eq!(a.synthetic_y, b.synthetic_y);
     }
@@ -172,14 +185,14 @@ mod tests {
     #[test]
     fn k_clamped_to_minority_size() {
         let (x, y) = imbalanced();
-        let r = smote(&x, &y, 999, 1.0); // k >> minority size
+        let r = smote(&x, &y, 999, 1.0).unwrap(); // k >> minority size
         assert_eq!(r.synthetic_x.len(), 10);
     }
 
     #[test]
     fn dup_ratio_zero_no_synthesis() {
         let (x, y) = imbalanced();
-        let r = smote(&x, &y, 5, 0.0);
+        let r = smote(&x, &y, 5, 0.0).unwrap();
         assert!(r.synthetic_x.is_empty());
         assert_eq!(r.total_after, r.total_before);
     }
