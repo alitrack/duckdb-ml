@@ -135,7 +135,8 @@ fn t_two_sided(t: f64, df: usize) -> f64 {
 fn chi2_sf(x: f64, df: usize) -> f64 {
     use statrs::distribution::{ChiSquared, ContinuousCDF};
     match ChiSquared::new(df as f64) {
-        Ok(c) => 1.0 - c.cdf(x),
+        // sf() = upper tail directly; avoids 1-cdf cancellation in the tail
+        Ok(c) => c.sf(x),
         Err(_) => f64::NAN,
     }
 }
@@ -325,7 +326,9 @@ pub fn two_stage_ls(
         rss_wz += (exposure[i] - xhat[i]).powi(2);
     }
     let dof1 = n.saturating_sub(p1);
-    let f_stat = if dof1 > 0 && rss_wz > 0.0 && rss_w >= rss_wz {
+    // Relative tolerance: near-collinear first stage can make rss_wz ~ 0 or
+    // flip the rss ordering by float noise; require a meaningful gap.
+    let f_stat = if dof1 > 0 && rss_wz > 1e-12 * rss_w.abs().max(1.0) && rss_w > rss_wz {
         ((rss_w - rss_wz) / m as f64) / (rss_wz / dof1 as f64)
     } else {
         f64::NAN
@@ -351,6 +354,34 @@ fn ratio_and_se(beta_o: f64, se_o: f64, beta_e: f64, se_e: f64) -> (f64, f64) {
     let ratio = beta_o / beta_e;
     let se = ((se_o / beta_e).powi(2) + (beta_o * se_e / beta_e.powi(2)).powi(2)).sqrt();
     (ratio, se)
+}
+
+/// Validate the four parallel summary-data arrays shared by the MR
+/// estimators: equal length, all finite, positive SEs.
+fn validate_summary_inputs(
+    beta_exposure: &[f64],
+    se_exposure: &[f64],
+    beta_outcome: &[f64],
+    se_outcome: &[f64],
+    fname: &str,
+) -> Result<(), Box<dyn Error>> {
+    let k = beta_exposure.len();
+    if k == 0 || se_exposure.len() != k || beta_outcome.len() != k || se_outcome.len() != k {
+        return Err(format!("{fname}: input arrays must be same length and non-empty").into());
+    }
+    for j in 0..k {
+        if !beta_exposure[j].is_finite()
+            || !se_exposure[j].is_finite()
+            || !beta_outcome[j].is_finite()
+            || !se_outcome[j].is_finite()
+        {
+            return Err(format!("{fname}: SNP {j} has non-finite input").into());
+        }
+        if se_outcome[j] <= 0.0 || se_exposure[j] <= 0.0 {
+            return Err(format!("{fname}: SNP {j} has non-positive SE").into());
+        }
+    }
+    Ok(())
 }
 
 pub struct IvwResult {
@@ -382,16 +413,11 @@ pub fn ivw(
     se_outcome: &[f64],
 ) -> Result<IvwResult, Box<dyn Error>> {
     let _ = se_exposure; // WLS-IVW weights on outcome SE only (TwoSampleMR convention)
+    validate_summary_inputs(beta_exposure, se_exposure, beta_outcome, se_outcome, "ivw")?;
     let k = beta_exposure.len();
-    if k == 0 || se_exposure.len() != k || beta_outcome.len() != k || se_outcome.len() != k {
-        return Err("ivw: input arrays must be same length and non-empty".into());
-    }
     let mut sxx = 0.0f64;
     let mut sxy = 0.0f64;
     for j in 0..k {
-        if se_outcome[j] <= 0.0 {
-            return Err(format!("ivw: SNP {j} has non-positive outcome SE").into());
-        }
         let w = 1.0 / se_outcome[j].powi(2);
         sxx += w * beta_exposure[j] * beta_exposure[j];
         sxy += w * beta_exposure[j] * beta_outcome[j];
@@ -470,18 +496,22 @@ pub fn mr_egger(
     se_outcome: &[f64],
 ) -> Result<EggerResult, Box<dyn Error>> {
     let _ = se_exposure; // TwoSampleMR weights on outcome SE only
+    validate_summary_inputs(
+        beta_exposure,
+        se_exposure,
+        beta_outcome,
+        se_outcome,
+        "mr_egger",
+    )?;
     let k = beta_exposure.len();
-    if k < 3 || se_exposure.len() != k || beta_outcome.len() != k || se_outcome.len() != k {
-        return Err("mr_egger: need >= 3 SNPs and equal-length arrays".into());
+    if k < 3 {
+        return Err("mr_egger: need >= 3 SNPs".into());
     }
     // orient
     let mut xs = Vec::with_capacity(k);
     let mut ys = Vec::with_capacity(k);
     let mut ws = Vec::with_capacity(k);
     for j in 0..k {
-        if se_outcome[j] <= 0.0 {
-            return Err(format!("mr_egger: SNP {j} has non-positive outcome SE").into());
-        }
         let flip = beta_exposure[j] < 0.0;
         let be = beta_exposure[j].abs();
         let bo = if flip {
@@ -597,7 +627,14 @@ pub fn weighted_median(
             .into());
         }
     }
-    let n_boot = if n_boot == 0 { 1000 } else { n_boot };
+    // Cap bootstraps: a hostile/typo'd n_boot (e.g. 1e18 from SQL) must not
+    // reach Vec::with_capacity and OOM-kill the host process.
+    const MAX_BOOT: usize = 1_000_000;
+    let n_boot = if n_boot == 0 {
+        1000
+    } else {
+        n_boot.min(MAX_BOOT)
+    };
 
     let ratios: Vec<f64> = (0..k).map(|j| beta_outcome[j] / beta_exposure[j]).collect();
     let weights: Vec<f64> = (0..k)
@@ -610,6 +647,9 @@ pub fn weighted_median(
         .collect();
 
     let beta = weighted_median_point(&ratios, &weights);
+    if !beta.is_finite() {
+        return Err("weighted_median: degenerate ratios (non-finite median)".into());
+    }
 
     // ---- bootstrap SE ----
     // splitmix64 PRNG, deterministic
@@ -649,7 +689,10 @@ pub fn weighted_median(
                 1.0 / vb
             })
             .collect();
-        boot.push(weighted_median_point(&b_iv, &b_w));
+        let bmed = weighted_median_point(&b_iv, &b_w);
+        if bmed.is_finite() {
+            boot.push(bmed);
+        }
     }
     let se = if boot.len() >= 2 {
         let m = boot.iter().sum::<f64>() / boot.len() as f64;
@@ -912,10 +955,11 @@ pub struct RadialResult {
 /// Radial MR outlier screening: transform each SNP to radial coordinates
 /// u_j = β_Xj/s_Yj, v_j = β_Yj/s_Yj; the origin-through slope of v on u
 /// equals the IVW estimate. SNPs whose radial residual |v_j − θ·u_j| exceeds
-/// `outlier_threshold` are flagged and excluded; the estimate is refit on
-/// survivors. NOTE: simplified residual screen (not the studentized-residual
-/// or Q-decomposition versions of Bowden 2018 / RadialMR); threshold is in
-/// raw v-units, so it scales with the magnitude of the outcome estimates.
+/// `outlier_threshold` × MAD(residuals) are flagged and excluded; the
+/// estimate is refit on survivors (≥ 3 required). The MAD scaling makes the
+/// screen invariant to the magnitude of the outcome estimates and to the
+/// order of input rows. NOTE: simplified screen — not the studentized-
+/// residual or Q-decomposition versions of Bowden 2018 / RadialMR.
 pub fn radial_mr(
     beta_exposure: &[f64],
     se_exposure: &[f64],
@@ -923,9 +967,16 @@ pub fn radial_mr(
     se_outcome: &[f64],
     outlier_threshold: f64,
 ) -> Result<RadialResult, Box<dyn Error>> {
+    validate_summary_inputs(
+        beta_exposure,
+        se_exposure,
+        beta_outcome,
+        se_outcome,
+        "radial_mr",
+    )?;
     let k = beta_exposure.len();
-    if k < 3 || se_exposure.len() != k || beta_outcome.len() != k || se_outcome.len() != k {
-        return Err("radial_mr: need >= 3 SNPs and equal-length arrays".into());
+    if k < 3 {
+        return Err("radial_mr: need >= 3 SNPs".into());
     }
     // Radial-MR coordinates (Burgess & Thompson 2011; clinicalbiostats ref):
     //   u_j = β_Xj / s_Yj,   v_j = β_Yj / s_Yj
@@ -936,13 +987,6 @@ pub fn radial_mr(
     let mut xs = Vec::with_capacity(k);
     let mut ys = Vec::with_capacity(k);
     for j in 0..k {
-        if !se_outcome[j].is_finite()
-            || !se_exposure[j].is_finite()
-            || se_outcome[j] <= 0.0
-            || se_exposure[j] <= 0.0
-        {
-            return Err(format!("radial_mr: SNP {j} has non-positive SE").into());
-        }
         let sy = se_outcome[j];
         xs.push(beta_exposure[j] / sy);
         ys.push(beta_outcome[j] / sy);
@@ -963,14 +1007,30 @@ pub fn radial_mr(
     };
     for _round in 0..2 {
         outliers.clear();
+        // Robust two-pass screening. Residuals are studentized by the MAD of
+        // the residual distribution, so the screen does not depend on the
+        // (possibly outlier-skewed) current fit, and input row order cannot
+        // change the result (no sequential `kept` short-circuit).
+        let mut residuals: Vec<f64> = (0..k).map(|j| (ys[j] - beta * xs[j]).abs()).collect();
+        let mut med_in: Vec<f64> = residuals.clone();
+        med_in.sort_by(|a, b| a.total_cmp(b));
+        let med = med_in[med_in.len() / 2];
+        let mut devs: Vec<f64> = residuals.iter().map(|r| (r - med).abs()).collect();
+        devs.sort_by(|a, b| a.total_cmp(b));
+        let mad = devs[devs.len() / 2];
+        let scale = if mad > 0.0 { mad } else { med.max(1e-12) };
+        let cand_set: std::collections::HashSet<usize> = (0..k)
+            .filter(|&j| residuals[j] / scale > outlier_threshold)
+            .collect();
+        if k - cand_set.len() < 3 {
+            break; // would drop below the 3-SNP minimum; keep current fit
+        }
+        outliers.extend(cand_set.iter().copied());
         let mut sxy = 0.0;
         let mut sxx = 0.0;
         let mut kept = 0;
         for j in 0..k {
-            // radial residual e_j = v_j − β·u_j (unit-ish scale in radial coords)
-            let resid = (ys[j] - beta * xs[j]).abs();
-            if resid > outlier_threshold && kept > 2 {
-                outliers.push(j);
+            if cand_set.contains(&j) {
                 continue;
             }
             sxy += xs[j] * ys[j];
@@ -1259,7 +1319,7 @@ mod tests {
             bo[j] = 6.0 * be[j];
             se_o[j] = 0.004;
         }
-        let r = radial_mr(&be, &se_e, &bo, &se_o, 3.0).unwrap();
+        let r = radial_mr(&be, &se_e, &bo, &se_o, 5.0).unwrap();
         assert!(
             r.n_outliers >= 1,
             "should flag outliers, got {}",
@@ -1323,7 +1383,10 @@ mod tests {
             outcome.push(y);
         }
         let r = two_stage_ls(&exposure, &instrument, &outcome, &[]).unwrap();
-        assert!(r.se > 1e-6, "se must be positive with actual-X residuals, got {}", r.se);
+        assert!(
+            r.se > 1e-6,
+            "se must be positive with actual-X residuals, got {}",
+            r.se
+        );
     }
-
 }

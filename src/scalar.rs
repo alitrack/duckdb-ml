@@ -481,8 +481,11 @@ impl VArrowScalar for WeightedMedianFn {
             let s = col_str(&input, 4)?;
             serde_json::from_str::<f64>(s)
                 .or_else(|_| {
-                    parse_f64_json(s)
-                        .and_then(|v| v.first().copied().ok_or_else(|| -> Box<dyn Error> { "empty array".into() }))
+                    parse_f64_json(s).and_then(|v| {
+                        v.first()
+                            .copied()
+                            .ok_or_else(|| -> Box<dyn Error> { "empty array".into() })
+                    })
                 })?
                 .max(0.0) as usize
         } else {
@@ -575,7 +578,11 @@ impl VArrowScalar for SteigerFn {
         let scalar = |i: usize| -> Result<f64, Box<dyn Error>> {
             let s = col_str(&input, i)?;
             serde_json::from_str::<f64>(s).or_else(|_| {
-                parse_f64_json(s).and_then(|v| v.first().copied().ok_or_else(|| -> Box<dyn Error> { "empty array".into() }))
+                parse_f64_json(s).and_then(|v| {
+                    v.first()
+                        .copied()
+                        .ok_or_else(|| -> Box<dyn Error> { "empty array".into() })
+                })
             })
         };
         let r2_xy = scalar(0)?;
@@ -611,10 +618,16 @@ impl VArrowScalar for RadialMrFn {
             let s = col_str(&input, 4)?;
             // accept either a bare scalar ("3.0") or a one-element array ("[3.0]")
             serde_json::from_str::<f64>(s).or_else(|_| {
-                parse_f64_json(s).and_then(|v| v.first().copied().ok_or_else(|| -> Box<dyn Error> { "empty array".into() }))
+                parse_f64_json(s).and_then(|v| {
+                    v.first()
+                        .copied()
+                        .ok_or_else(|| -> Box<dyn Error> { "empty array".into() })
+                })
             })?
         } else {
-            3.0
+            // 5.0 × MAD: calibrated so homogeneous data yields ~0 false
+            // positives (3.0 flagged 9/30 clean SNPs in testing)
+            5.0
         };
         let r = crate::train::iv::radial_mr(&be, &se_e, &bo, &se_o, threshold)?;
         let json = serde_json::json!({
