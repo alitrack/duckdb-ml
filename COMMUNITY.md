@@ -30,7 +30,7 @@ make release   # produces target/duckdb_ml.duckdb_extension
 
 - **Name:** `ml`
 - **Description:** Train+inference machine learning in SQL (34 algorithms + MR suite, zero Python)
-- **Version:** v0.3.0
+- **Version:** v0.3.1
 - **DuckDB min version:** v1.1.0
 - **License:** MIT
 - **Repository:** https://github.com/alitrack/duckdb-ml

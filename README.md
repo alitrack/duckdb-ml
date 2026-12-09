@@ -410,6 +410,18 @@ Result JSON: `{"results":[{"row_id":1,"score":0.99},...],"scanned":N,
 
 ## Release notes
 
+**v0.3.1** (2026-12-09)
+
+- **feat(mvmr):** `ml_mvmr_ivw` and `ml_mvmr_strength` — multivariable MR
+  mirroring the R `MVMR` package (intercept-free WLS of outcome associations
+  on exposure associations; conditional F statistics for instrument strength).
+  Validated bit-identical against R on shared two-exposure data.
+- **fix:** MVMR review hardening — shared exposure-SE positivity validation
+  (a zero/negative SE previously inflated the strength F silently), relative
+  singularity threshold, ill-conditioned-design error instead of clamped SEs,
+  `df = 1` inputs accepted to match R semantics.
+- **tests:** 240 passing.
+
 **v0.3.0** (2026-12-09)
 
 - **feat(mendelian-randomization):** 8 new SQL functions — `ml_iv_2sls` (individual-level
