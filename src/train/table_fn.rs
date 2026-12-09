@@ -269,14 +269,7 @@ pub fn train_and_register(
                     let start = j * nf;
                     centroids.push(result.coefficients[start..start + nf].to_vec());
                 }
-                Arc::new(FcmModel::new(
-                    centroids,
-                    nf,
-                    n_samples,
-                    k,
-                    m,
-                    max_iters,
-                ))
+                Arc::new(FcmModel::new(centroids, nf, n_samples, k, m, max_iters))
             }
             Algorithm::RobustRegression => {
                 let mut m = LinearModel::new(
@@ -407,9 +400,12 @@ fn register_from_blob(
     blob: &[u8],
 ) -> Result<Arc<dyn crate::model::MlModel>, Box<dyn Error>> {
     use crate::model::{
-        adaboost::AdaBoostModel, agglomerative::AgglomerativeModel,
-        arima::ArimaMlModel, cox::CoxMlModel,
-        dbscan::DbscanModel, km::KmMlModel,
+        adaboost::AdaBoostModel,
+        agglomerative::AgglomerativeModel,
+        arima::ArimaMlModel,
+        cox::CoxMlModel,
+        dbscan::DbscanModel,
+        km::KmMlModel,
         kmeans::KMeansModel,
         knn::KnnMlModel,
         lda::LdaMlModel,
@@ -421,8 +417,8 @@ fn register_from_blob(
         pca::PcaMlModel,
         poly::PolyModel,
         svm::SvmModel,
-        tsne::TsneModel,
         tree::{ForestClassifierModel, ForestModel, TreeModel},
+        tsne::TsneModel,
         MlModel,
     };
 

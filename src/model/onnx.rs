@@ -216,7 +216,11 @@ impl OnnxModel {
     /// Read the session's declared input names (locks the session).
     pub fn session_input_names(&self) -> Vec<String> {
         let session = self.session.lock().unwrap();
-        session.inputs().iter().map(|i| i.name().to_string()).collect()
+        session
+            .inputs()
+            .iter()
+            .map(|i| i.name().to_string())
+            .collect()
     }
 
     /// Sentence-mode inference (AD-003): run pre-tokenized integer inputs through
@@ -233,16 +237,22 @@ impl OnnxModel {
     ) -> Result<(Vec<usize>, Vec<f32>), ModelError> {
         use std::collections::BTreeMap;
         let mut session = self.session.lock().unwrap();
-        let input_names: Vec<String> = session.inputs().iter().map(|i| i.name().to_string()).collect();
+        let input_names: Vec<String> = session
+            .inputs()
+            .iter()
+            .map(|i| i.name().to_string())
+            .collect();
 
         let inputs: BTreeMap<String, ort::value::Value> = token_inputs
             .iter()
             .filter(|(name, _)| input_names.iter().any(|n| n.as_str() == name.as_str()))
-            .map(|(name, (shape, data))| -> Result<(String, ort::value::Value), ModelError> {
-                let v = ort::value::Value::from_array((shape.clone(), data.clone()))
-                    .map_err(|e| ModelError::Training(format!("ONNX input {name}: {e}")))?;
-                Ok((name.clone(), v.into()))
-            })
+            .map(
+                |(name, (shape, data))| -> Result<(String, ort::value::Value), ModelError> {
+                    let v = ort::value::Value::from_array((shape.clone(), data.clone()))
+                        .map_err(|e| ModelError::Training(format!("ONNX input {name}: {e}")))?;
+                    Ok((name.clone(), v.into()))
+                },
+            )
             .collect::<Result<BTreeMap<_, _>, ModelError>>()?;
 
         if inputs.is_empty() {
@@ -250,16 +260,14 @@ impl OnnxModel {
                 "sentence: no matching session inputs for the provided token tensors".into(),
             ));
         }
-        let owned_inputs: Vec<(String, ort::value::Value)> =
-            inputs.into_iter().collect();
+        let owned_inputs: Vec<(String, ort::value::Value)> = inputs.into_iter().collect();
         let session_output_names = output_names(&session);
         let output_name = pick_output_name(&session_output_names)
             .ok_or_else(|| ModelError::Training("ONNX: no outputs".into()))?;
         let outputs = session
             .run(owned_inputs)
             .map_err(|e| ModelError::Training(format!("ONNX run: {e}")))?;
-        let (shape, data) = extract_output_tensor(&outputs, output_name)
-            .map_err(|e| e)?;
+        let (shape, data) = extract_output_tensor(&outputs, output_name).map_err(|e| e)?;
         let shape_usize: Vec<usize> = shape.iter().map(|&x| x as usize).collect();
         Ok((shape_usize, data.to_vec()))
     }

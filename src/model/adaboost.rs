@@ -26,11 +26,7 @@ struct StumpData {
 }
 
 impl AdaBoostModel {
-    pub fn new(
-        result: &adaboost::AdaBoostResult,
-        num_features: usize,
-        num_samples: usize,
-    ) -> Self {
+    pub fn new(result: &adaboost::AdaBoostResult, num_features: usize, num_samples: usize) -> Self {
         let stumps: Vec<StumpData> = result
             .stumps
             .iter()

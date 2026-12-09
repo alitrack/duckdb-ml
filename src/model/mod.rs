@@ -2,11 +2,10 @@ pub mod adaboost;
 pub mod agglomerative;
 pub mod arima;
 pub mod cox;
-pub mod tsne;
 pub mod dbscan;
 pub mod fcm;
-pub mod kmeans;
 pub mod km;
+pub mod kmeans;
 pub mod knn;
 pub mod lasso;
 pub mod lda;
@@ -22,6 +21,7 @@ pub mod registry;
 pub mod svm;
 pub mod svr;
 pub mod tree;
+pub mod tsne;
 pub mod xgboost;
 
 #[cfg(feature = "onnx")]

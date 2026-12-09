@@ -12,6 +12,7 @@
 //!   * Bowden et al. (2016), *AJE*, doi:10.1093/aje/ktw045 (weighted median)
 //!   * Verbanck et al. (2018), *AJHG*, doi:10.1016/j.ajhg.2018.05.011 (MR-PRESSO)
 
+use serde::Serialize;
 use std::error::Error;
 
 // ---------------------------------------------------------------------------
@@ -20,7 +21,7 @@ use std::error::Error;
 
 /// Solve `A x = b` for symmetric A via Gauss-Jordan with partial pivoting.
 /// Also returns A⁻¹ (needed for standard errors / delta method).
-fn solve_and_inverse(
+pub(crate) fn solve_and_inverse(
     a: &[Vec<f64>],
     b: &[f64],
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), Box<dyn Error>> {
@@ -115,7 +116,7 @@ fn ols_with_intercept(
     Ok((coeffs, intercept, inv))
 }
 
-fn normal_p_two_sided(z: f64) -> f64 {
+pub(crate) fn normal_p_two_sided(z: f64) -> f64 {
     use statrs::distribution::{ContinuousCDF, Normal};
     let n = Normal::new(0.0, 1.0).unwrap();
     // cdf(-|z|) instead of 1-cdf(|z|): no catastrophic cancellation in the tail
@@ -123,7 +124,7 @@ fn normal_p_two_sided(z: f64) -> f64 {
 }
 
 /// Two-sided p-value for Student-t with `df` degrees of freedom.
-fn t_two_sided(t: f64, df: usize) -> f64 {
+pub(crate) fn t_two_sided(t: f64, df: usize) -> f64 {
     use statrs::distribution::{ContinuousCDF, StudentsT};
     match StudentsT::new(0.0, 1.0, df as f64) {
         // cdf(-|t|) instead of 1-cdf(|t|): tail-safe
@@ -132,7 +133,7 @@ fn t_two_sided(t: f64, df: usize) -> f64 {
     }
 }
 
-fn chi2_sf(x: f64, df: usize) -> f64 {
+pub(crate) fn chi2_sf(x: f64, df: usize) -> f64 {
     use statrs::distribution::{ChiSquared, ContinuousCDF};
     match ChiSquared::new(df as f64) {
         // sf() = upper tail directly; avoids 1-cdf cancellation in the tail
@@ -1152,6 +1153,96 @@ pub fn radial_mr(
         n_outliers: outliers.len(),
         outlier_indices: outliers,
     })
+}
+
+
+// ---------------------------------------------------------------------------
+// Leave-one-out sensitivity analysis
+// ---------------------------------------------------------------------------
+
+/// Result of a single leave-one-out iteration.
+#[derive(Debug, Clone, Serialize)]
+pub struct LeaveOneOutRow {
+    /// Index of the dropped SNP (0-based).
+    pub dropped: usize,
+    /// IVW estimate without this SNP.
+    pub beta: f64,
+    /// Standard error.
+    pub se: f64,
+    /// Two-sided p-value.
+    pub p_value: f64,
+}
+
+/// Leave-one-out sensitivity analysis for IVW.
+///
+/// Mirrors TwoSampleMR::mr_leaveoneout: for each SNP i, re-fit IVW on all
+/// SNPs except i and report the estimate, SE, and p-value. Also returns the
+/// full-sample estimate as the last row (dropped = n_snps).
+///
+/// # Arguments
+/// * `beta_exposure` / `se_exposure` — SNP-exposure associations
+/// * `beta_outcome` / `se_outcome` — SNP-outcome associations
+pub fn mr_leave_one_out(
+    beta_exposure: &[f64],
+    se_exposure: &[f64],
+    beta_outcome: &[f64],
+    se_outcome: &[f64],
+) -> Result<Vec<LeaveOneOutRow>, Box<dyn Error>> {
+    let n = beta_exposure.len();
+    if n < 3 {
+        return Err("mr_leave_one_out: need at least 3 SNPs".into());
+    }
+    if se_exposure.len() != n || beta_outcome.len() != n || se_outcome.len() != n {
+        return Err("mr_leave_one_out: input length mismatch".into());
+    }
+
+    let mut rows = Vec::with_capacity(n + 1);
+
+    for drop_idx in 0..n {
+        let be: Vec<f64> = beta_exposure
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != drop_idx)
+            .map(|(_, &v)| v)
+            .collect();
+        let bo: Vec<f64> = beta_outcome
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != drop_idx)
+            .map(|(_, &v)| v)
+            .collect();
+        let so: Vec<f64> = se_outcome
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != drop_idx)
+            .map(|(_, &v)| v)
+            .collect();
+
+        let se_e_sub: Vec<f64> = se_exposure
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != drop_idx)
+            .map(|(_, &v)| v)
+            .collect();
+        let r = ivw(&be, &se_e_sub, &bo, &so)?;
+        rows.push(LeaveOneOutRow {
+            dropped: drop_idx,
+            beta: r.beta,
+            se: r.se,
+            p_value: r.p_value,
+        });
+    }
+
+    // Full-sample row
+    let full = ivw(beta_exposure, se_exposure, beta_outcome, se_outcome)?;
+    rows.push(LeaveOneOutRow {
+        dropped: n,
+        beta: full.beta,
+        se: full.se,
+        p_value: full.p_value,
+    });
+
+    Ok(rows)
 }
 
 #[cfg(test)]

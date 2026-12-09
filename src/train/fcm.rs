@@ -49,11 +49,7 @@ pub fn train(x: &[Vec<f64>], k: usize, m: f64, max_iters: usize, tol: f64) -> Fc
             let mut d = vec![0.0f64; k];
             let mut any_zero = false;
             for (j, c) in centroids.iter().enumerate() {
-                let dist: f64 = row
-                    .iter()
-                    .zip(c.iter())
-                    .map(|(a, b)| (a - b).powi(2))
-                    .sum();
+                let dist: f64 = row.iter().zip(c.iter()).map(|(a, b)| (a - b).powi(2)).sum();
                 d[j] = dist;
                 if dist < 1e-15 {
                     any_zero = true;
