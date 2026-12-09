@@ -326,13 +326,17 @@ pub fn two_stage_ls(
         rss_wz += (exposure[i] - xhat[i]).powi(2);
     }
     let dof1 = n.saturating_sub(p1);
-    // Relative tolerance: near-collinear first stage can make rss_wz ~ 0 or
-    // flip the rss ordering by float noise; require a meaningful gap.
-    let f_stat = if dof1 > 0 && rss_wz > 1e-12 * rss_w.abs().max(1.0) && rss_w > rss_wz {
-        ((rss_w - rss_wz) / m as f64) / (rss_wz / dof1 as f64)
-    } else {
-        f64::NAN
-    };
+    // Strictly relative guards (rss_w is a sum of squares, hence >= 0):
+    //  - rss_wz must not be numerically zero (near-collinear first stage)
+    //  - the instruments must explain a non-noise fraction of rss_w,
+    //    otherwise F is a huge finite number driven by float noise
+    // Both violated -> NaN (weak/ill-conditioned stage), never +inf.
+    let f_stat =
+        if dof1 > 0 && rss_w > 0.0 && rss_wz > 1e-12 * rss_w && (rss_w - rss_wz) > 1e-10 * rss_w {
+            ((rss_w - rss_wz) / m as f64) / (rss_wz / dof1 as f64)
+        } else {
+            f64::NAN
+        };
 
     Ok(IvResult {
         beta,
@@ -365,6 +369,44 @@ fn validate_summary_inputs(
     se_outcome: &[f64],
     fname: &str,
 ) -> Result<(), Box<dyn Error>> {
+    validate_summary_inputs_impl(
+        beta_exposure,
+        se_exposure,
+        beta_outcome,
+        se_outcome,
+        fname,
+        false,
+    )
+}
+
+/// Same as [`validate_summary_inputs`] but additionally rejects
+/// `beta_exposure ≈ 0`, which would make ratio-based estimators produce
+/// 0 × inf = NaN (mr_presso, weighted_median).
+fn validate_summary_inputs_nonzero_exposure(
+    beta_exposure: &[f64],
+    se_exposure: &[f64],
+    beta_outcome: &[f64],
+    se_outcome: &[f64],
+    fname: &str,
+) -> Result<(), Box<dyn Error>> {
+    validate_summary_inputs_impl(
+        beta_exposure,
+        se_exposure,
+        beta_outcome,
+        se_outcome,
+        fname,
+        true,
+    )
+}
+
+fn validate_summary_inputs_impl(
+    beta_exposure: &[f64],
+    se_exposure: &[f64],
+    beta_outcome: &[f64],
+    se_outcome: &[f64],
+    fname: &str,
+    require_nonzero_exposure: bool,
+) -> Result<(), Box<dyn Error>> {
     let k = beta_exposure.len();
     if k == 0 || se_exposure.len() != k || beta_outcome.len() != k || se_outcome.len() != k {
         return Err(format!("{fname}: input arrays must be same length and non-empty").into());
@@ -379,6 +421,12 @@ fn validate_summary_inputs(
         }
         if se_outcome[j] <= 0.0 || se_exposure[j] <= 0.0 {
             return Err(format!("{fname}: SNP {j} has non-positive SE").into());
+        }
+        if require_nonzero_exposure && beta_exposure[j].abs() < 1e-12 {
+            return Err(format!(
+                "{fname}: SNP {j} has zero/near-zero exposure effect (ratio estimators undefined)"
+            )
+            .into());
         }
     }
     Ok(())
@@ -608,24 +656,18 @@ pub fn weighted_median(
     se_outcome: &[f64],
     n_boot: usize,
 ) -> Result<WeightedMedianResult, Box<dyn Error>> {
+    // Shared finiteness/SE validation, plus the ratio-estimator-specific
+    // requirement that exposure effects are bounded away from zero.
+    validate_summary_inputs_nonzero_exposure(
+        beta_exposure,
+        se_exposure,
+        beta_outcome,
+        se_outcome,
+        "weighted_median",
+    )?;
     let k = beta_exposure.len();
-    if k < 3 || se_exposure.len() != k || beta_outcome.len() != k || se_outcome.len() != k {
-        return Err("weighted_median: need >= 3 SNPs and equal-length arrays".into());
-    }
-    for j in 0..k {
-        if !beta_exposure[j].is_finite()
-            || !se_exposure[j].is_finite()
-            || !beta_outcome[j].is_finite()
-            || !se_outcome[j].is_finite()
-        {
-            return Err(format!("weighted_median: SNP {j} has non-finite input").into());
-        }
-        if beta_exposure[j].abs() < 1e-12 || se_exposure[j] <= 0.0 || se_outcome[j] <= 0.0 {
-            return Err(format!(
-                "weighted_median: SNP {j} degenerate (zero/negative SE or zero exposure effect)"
-            )
-            .into());
-        }
+    if k < 3 {
+        return Err("weighted_median: need >= 3 SNPs".into());
     }
     // Cap bootstraps: a hostile/typo'd n_boot (e.g. 1e18 from SQL) must not
     // reach Vec::with_capacity and OOM-kill the host process.
@@ -774,6 +816,15 @@ pub fn mr_presso(
     beta_outcome: &[f64],
     se_outcome: &[f64],
 ) -> Result<PressoResult, Box<dyn Error>> {
+    // Ratio-based downstream math: zero exposure effects would produce
+    // 0 × inf = NaN silently, so reject them up front.
+    validate_summary_inputs_nonzero_exposure(
+        beta_exposure,
+        se_exposure,
+        beta_outcome,
+        se_outcome,
+        "mr_presso",
+    )?;
     let base = ivw(beta_exposure, se_exposure, beta_outcome, se_outcome)?;
     let k = beta_exposure.len();
 
@@ -955,11 +1006,16 @@ pub struct RadialResult {
 /// Radial MR outlier screening: transform each SNP to radial coordinates
 /// u_j = β_Xj/s_Yj, v_j = β_Yj/s_Yj; the origin-through slope of v on u
 /// equals the IVW estimate. SNPs whose radial residual |v_j − θ·u_j| exceeds
-/// `outlier_threshold` × MAD(residuals) are flagged and excluded; the
-/// estimate is refit on survivors (≥ 3 required). The MAD scaling makes the
-/// screen invariant to the magnitude of the outcome estimates and to the
-/// order of input rows. NOTE: simplified screen — not the studentized-
-/// residual or Q-decomposition versions of Bowden 2018 / RadialMR.
+/// `outlier_threshold` × σ̂ are flagged and excluded, where σ̂ = 1.4826 ×
+/// MAD of the SIGNED residuals (Gaussian-consistent: threshold=5 is a true
+/// 5-sigma screen, ≈6e-7 two-sided false-positive rate per SNP). The scale
+/// is invariant to the magnitude of the outcome estimates; screening is
+/// order-independent and `outlier_indices` is returned in input order.
+/// NOTE: simplified screen — not the studentized-residual or Q-decomposition
+/// versions of Bowden 2018 / RadialMR.
+///
+/// `outlier_threshold` is interpreted in units of σ̂ (default 5.0 at the
+/// SQL layer); passing the legacy raw-v-unit value changes behavior.
 pub fn radial_mr(
     beta_exposure: &[f64],
     se_exposure: &[f64],
@@ -1005,32 +1061,41 @@ pub fn radial_mr(
         }
         sxy / sxx
     };
+    // Robust screening on SIGNED residuals with a Gaussian-consistent scale:
+    //   sigma_hat = 1.4826 * MAD(e),  e_j = v_j - beta*u_j
+    // Under e ~ N(0, sigma^2) the flag rule |e_j| > threshold * sigma_hat is a
+    // true `threshold`-sigma screen (threshold=5 ≈ 6e-7 two-sided FP rate).
+    // Candidates are collected in input order (BTreeSet-free: deterministic
+    // output), and the refit only commits when >= 3 SNPs survive, so beta,
+    // `outliers`, and the SE loop below always describe the same fit.
     for _round in 0..2 {
         outliers.clear();
-        // Robust two-pass screening. Residuals are studentized by the MAD of
-        // the residual distribution, so the screen does not depend on the
-        // (possibly outlier-skewed) current fit, and input row order cannot
-        // change the result (no sequential `kept` short-circuit).
-        let mut residuals: Vec<f64> = (0..k).map(|j| (ys[j] - beta * xs[j]).abs()).collect();
-        let mut med_in: Vec<f64> = residuals.clone();
-        med_in.sort_by(|a, b| a.total_cmp(b));
-        let med = med_in[med_in.len() / 2];
-        let mut devs: Vec<f64> = residuals.iter().map(|r| (r - med).abs()).collect();
+        let residuals: Vec<f64> = (0..k).map(|j| ys[j] - beta * xs[j]).collect();
+        let mut abs_r: Vec<f64> = residuals.iter().map(|r| r.abs()).collect();
+        abs_r.sort_by(|a, b| a.total_cmp(b));
+        let med = abs_r[abs_r.len() / 2];
+        let mut devs: Vec<f64> = abs_r.iter().map(|r| (r - med).abs()).collect();
         devs.sort_by(|a, b| a.total_cmp(b));
         let mad = devs[devs.len() / 2];
-        let scale = if mad > 0.0 { mad } else { med.max(1e-12) };
-        let cand_set: std::collections::HashSet<usize> = (0..k)
-            .filter(|&j| residuals[j] / scale > outlier_threshold)
+        let sigma_hat = 1.4826 * mad;
+        // Degenerate spread (e.g. exactly-linear inputs with float dust):
+        // skip screening rather than amplifying noise via a tiny scale.
+        if !(sigma_hat > 0.0) {
+            break;
+        }
+        let flagged: Vec<usize> = (0..k)
+            .filter(|&j| residuals[j].abs() > outlier_threshold * sigma_hat)
             .collect();
-        if k - cand_set.len() < 3 {
+        if k - flagged.len() < 3 {
             break; // would drop below the 3-SNP minimum; keep current fit
         }
-        outliers.extend(cand_set.iter().copied());
+        outliers.extend_from_slice(&flagged);
+        let flagged_set: std::collections::BTreeSet<usize> = flagged.into_iter().collect();
         let mut sxy = 0.0;
         let mut sxx = 0.0;
         let mut kept = 0;
         for j in 0..k {
-            if cand_set.contains(&j) {
+            if flagged_set.contains(&j) {
                 continue;
             }
             sxy += xs[j] * ys[j];
@@ -1041,7 +1106,7 @@ pub fn radial_mr(
             break;
         }
         let new_beta = sxy / sxx;
-        let converged = (new_beta - beta).abs() < 1e-12;
+        let converged = (new_beta - beta).abs() <= 1e-12 * new_beta.abs().max(1.0);
         beta = new_beta;
         if converged {
             break;
@@ -1326,6 +1391,71 @@ mod tests {
             r.n_outliers
         );
         assert!((r.beta - 1.0).abs() < 0.4, "beta = {}", r.beta);
+    }
+
+    // ---------------- round-3 regression tests (2026-12-09) ----------------
+
+    #[test]
+    fn radial_mr_clean_data_zero_false_positives() {
+        // Homogeneous data, no outliers: the 5-sigma screen must not flag
+        // anything (regression guard for the half-normal MAD bug).
+        let (be, se_e, bo, se_o) = homogeneous_summary(40, 1.5, 1.0);
+        let r = radial_mr(&be, &se_e, &bo, &se_o, 5.0).unwrap();
+        assert_eq!(
+            r.n_outliers, 0,
+            "clean data must yield 0 outliers, got {}",
+            r.n_outliers
+        );
+        assert!((r.beta - 1.5).abs() < 0.2, "beta = {}", r.beta);
+    }
+
+    #[test]
+    fn radial_mr_outlier_indices_deterministic_order() {
+        // outlier_indices must be in input order (BTreeSet/deterministic),
+        // stable across calls.
+        let (mut be, mut se_e, mut bo, mut se_o) = homogeneous_summary(30, 1.0, 0.5);
+        for &j in &[5, 17, 22] {
+            bo[j] = 3.0 * be[j]; // moderate outliers — realistic pleiotropy scale
+            se_o[j] = 0.006;
+        }
+        let r1 = radial_mr(&be, &se_e, &bo, &se_o, 5.0).unwrap();
+        let r2 = radial_mr(&be, &se_e, &bo, &se_o, 5.0).unwrap();
+        assert_eq!(
+            r1.outlier_indices, r2.outlier_indices,
+            "must be deterministic"
+        );
+        let mut sorted = r1.outlier_indices.clone();
+        sorted.sort();
+        assert_eq!(r1.outlier_indices, sorted, "must be in input order");
+        assert!(
+            r1.n_outliers >= 2,
+            "should catch injected outliers, got {}",
+            r1.n_outliers
+        );
+        assert!(
+            (r1.beta - 1.0).abs() < 0.3,
+            "beta after removal = {}",
+            r1.beta
+        );
+    }
+
+    #[test]
+    fn mr_presso_rejects_zero_exposure() {
+        // 0 × inf = NaN must be caught at the door, not silently propagating
+        let be = vec![0.0, 0.3, 0.4, 0.5];
+        let se_e = vec![0.01, 0.01, 0.01, 0.01];
+        let bo = vec![0.0, 0.6, 0.8, 1.0];
+        let se_o = vec![0.02, 0.02, 0.02, 0.02];
+        assert!(mr_presso(&be, &se_e, &bo, &se_o).is_err());
+    }
+
+    #[test]
+    fn weighted_median_rejects_zero_exposure_via_shared_validator() {
+        let be = vec![0.0, 0.3, 0.4, 0.5];
+        let se_e = vec![0.01, 0.01, 0.01, 0.01];
+        let bo = vec![0.6, 0.7, 0.8, 0.9];
+        let se_o = vec![0.02, 0.02, 0.02, 0.02];
+        assert!(weighted_median(&be, &se_e, &bo, &se_o, 10).is_err());
     }
 
     // ---------------- review-fix regression tests (2026-12-09) ----------------
