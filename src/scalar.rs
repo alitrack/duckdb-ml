@@ -625,8 +625,10 @@ impl VArrowScalar for RadialMrFn {
                 })
             })?
         } else {
-            // 5.0 × MAD: calibrated so homogeneous data yields ~0 false
-            // positives (3.0 flagged 9/30 clean SNPs in testing)
+            // 5.0 sigma-hats: threshold is in units of the robust scale estimate
+            // sigma_hat = 1.4826 * MAD(signed residuals), so 5.0 is a true
+            // 5-sigma screen (~6e-7 two-sided FP rate per SNP under
+            // Gaussian residuals). See radial_mr docs.
             5.0
         };
         let r = crate::train::iv::radial_mr(&be, &se_e, &bo, &se_o, threshold)?;

@@ -1069,12 +1069,15 @@ pub fn radial_mr(
     // output), and the refit only commits when >= 3 SNPs survive, so beta,
     // `outliers`, and the SE loop below always describe the same fit.
     for _round in 0..2 {
-        outliers.clear();
+        // Scale estimated from SIGNED residuals: sigma_hat = 1.4826 * MAD(e)
+        // is Gaussian-consistent (MAD(e) -> 0.6745*sigma). Computing the MAD
+        // on |e| instead would estimate the half-normal spread (~0.4*sigma)
+        // and silently halve the effective threshold.
         let residuals: Vec<f64> = (0..k).map(|j| ys[j] - beta * xs[j]).collect();
-        let mut abs_r: Vec<f64> = residuals.iter().map(|r| r.abs()).collect();
-        abs_r.sort_by(|a, b| a.total_cmp(b));
-        let med = abs_r[abs_r.len() / 2];
-        let mut devs: Vec<f64> = abs_r.iter().map(|r| (r - med).abs()).collect();
+        let mut sorted_e = residuals.clone();
+        sorted_e.sort_by(|a, b| a.total_cmp(b));
+        let med_e = sorted_e[sorted_e.len() / 2];
+        let mut devs: Vec<f64> = residuals.iter().map(|e| (e - med_e).abs()).collect();
         devs.sort_by(|a, b| a.total_cmp(b));
         let mad = devs[devs.len() / 2];
         let sigma_hat = 1.4826 * mad;
@@ -1087,10 +1090,11 @@ pub fn radial_mr(
             .filter(|&j| residuals[j].abs() > outlier_threshold * sigma_hat)
             .collect();
         if k - flagged.len() < 3 {
-            break; // would drop below the 3-SNP minimum; keep current fit
+            break; // would drop below the 3-SNP minimum; keep committed fit
         }
-        outliers.extend_from_slice(&flagged);
-        let flagged_set: std::collections::BTreeSet<usize> = flagged.into_iter().collect();
+        // Refit on survivors BEFORE committing anything: beta, `outliers`
+        // and the SE loop below must always describe one and the same fit.
+        let flagged_set: std::collections::BTreeSet<usize> = flagged.iter().copied().collect();
         let mut sxy = 0.0;
         let mut sxx = 0.0;
         let mut kept = 0;
@@ -1103,9 +1107,12 @@ pub fn radial_mr(
             kept += 1;
         }
         if kept < 3 || sxx <= 0.0 {
-            break;
+            break; // degenerate refit; keep committed fit untouched
         }
         let new_beta = sxy / sxx;
+        // Atomic commit: swap in the new (outliers, beta) pair together.
+        outliers.clear();
+        outliers.extend_from_slice(&flagged);
         let converged = (new_beta - beta).abs() <= 1e-12 * new_beta.abs().max(1.0);
         beta = new_beta;
         if converged {
@@ -1436,6 +1443,77 @@ mod tests {
             (r1.beta - 1.0).abs() < 0.3,
             "beta after removal = {}",
             r1.beta
+        );
+    }
+
+    #[test]
+    fn radial_mr_sigma_calibration() {
+        // The screen must behave as a true k-sigma barrier. Data built so
+        // radial residuals are ~unit-scale by construction: outcome noise
+        // proportional to se_out. sigma_hat is recomputed in-test with the
+        // same estimator the screen uses (1.4826 * MAD of signed residuals),
+        // then one SNP is displaced by 4.5 / 5.5 sigma_hat.
+        //
+        // Guards against the half-normal MAD miscalibration that made the
+        // effective threshold ~2.5-3 sigma instead of 5.
+        let k = 40;
+        // Properly mixed deterministic hash: the shared det_uniform() helper
+        // collapses to ~-1 for small j (its multiply-shift lacks mixing),
+        // which would make this test's "noise" constant. splitmix64 mixes.
+        let mix = |j: usize, salt: usize| -> f64 {
+            let mut z = (j as u64).wrapping_mul(0x9E3779B97F4A7C15)
+                ^ (salt as u64).wrapping_mul(0xBF58476D1CE4E5B9);
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+            z ^= z >> 31;
+            ((z >> 11) as f64) / ((1u64 << 53) as f64) * 2.0 - 1.0
+        };
+        let mut be = Vec::new();
+        let mut se_e = Vec::new();
+        let mut bo = Vec::new();
+        let mut se_o = Vec::new();
+        for j in 0..k {
+            let strength = 0.1 + 0.4 * ((j as f64) * 0.6180339887 % 1.0);
+            be.push(strength);
+            se_e.push(0.01 + 0.004 * mix(j, 4).abs());
+            let so = 0.015 + 0.005 * mix(j, 5).abs();
+            se_o.push(so);
+            // unit-scale radial noise: (bo - 1.5*be)/se_o ~ U(-1.7, 1.7)
+            bo.push(1.5 * strength + so * 3.4 * mix(j, 9));
+        }
+
+        // sigma_hat with the screen's own estimator on the clean fit
+        let residuals: Vec<f64> = (0..k).map(|j| (bo[j] - 1.5 * be[j]) / se_o[j]).collect();
+        let mut sorted_e = residuals.clone();
+        sorted_e.sort_by(|a, b| a.total_cmp(b));
+        let med_e = sorted_e[k / 2];
+        let mut devs: Vec<f64> = residuals.iter().map(|e| (e - med_e).abs()).collect();
+        devs.sort_by(|a, b| a.total_cmp(b));
+        let sigma_hat = 1.4826 * devs[k / 2];
+        // Noise is U(-3.4, 3.4) in radial units, so E[sigma_hat] ~ 0.74*3.4
+        // ~ 2.5; the range just catches a degenerate (collapsed) estimator.
+        assert!(
+            sigma_hat > 1.0 && sigma_hat < 5.0,
+            "sanity: sigma_hat = {sigma_hat}"
+        );
+
+        let mk = |disp_sigma: f64| {
+            let mut bo2 = bo.clone();
+            bo2[7] += disp_sigma * sigma_hat * se_o[7]; // radial residual += disp_sigma*sigma_hat
+            radial_mr(&be, &se_e, &bo2, &se_o, 5.0).unwrap()
+        };
+
+        let at_4_5 = mk(4.5);
+        assert_eq!(
+            at_4_5.n_outliers, 0,
+            "4.5-sigma displacement must survive a 5-sigma screen"
+        );
+
+        let at_5_5 = mk(5.5);
+        assert!(
+            at_5_5.outlier_indices.contains(&7),
+            "5.5-sigma displacement must be excluded, got {:?}",
+            at_5_5.outlier_indices
         );
     }
 
