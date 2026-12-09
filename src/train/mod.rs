@@ -7,6 +7,7 @@ pub mod dbscan;
 pub mod elastic_net;
 pub mod fcm;
 pub mod gbdt;
+pub mod iv;
 pub mod km;
 pub mod kmeans;
 pub mod lasso;

@@ -152,10 +152,10 @@ impl VArrowScalar for SmoteFn {
         let k = k_arr.value(0);
         let dup_ratio = dr_arr.value(0);
 
-        let x: Vec<Vec<f64>> = serde_json::from_str(x_json)
-            .map_err(|e| format!("Invalid features JSON: {e}"))?;
-        let y: Vec<f64> = serde_json::from_str(y_json)
-            .map_err(|e| format!("Invalid labels JSON: {e}"))?;
+        let x: Vec<Vec<f64>> =
+            serde_json::from_str(x_json).map_err(|e| format!("Invalid features JSON: {e}"))?;
+        let y: Vec<f64> =
+            serde_json::from_str(y_json).map_err(|e| format!("Invalid labels JSON: {e}"))?;
 
         let result = crate::train::smote::smote(&x, &y, k as usize, dup_ratio)?;
         let out_json = serde_json::json!({
@@ -173,13 +173,16 @@ impl VArrowScalar for SmoteFn {
 
     fn signatures() -> Vec<ArrowFunctionSignature> {
         vec![ArrowFunctionSignature::exact(
-            vec![DataType::Utf8, DataType::Utf8, DataType::Float64, DataType::Float64],
+            vec![
+                DataType::Utf8,
+                DataType::Utf8,
+                DataType::Float64,
+                DataType::Float64,
+            ],
             DataType::Utf8,
         )]
     }
 }
-
-
 
 /// ml_voting(model_names_json, features_json, mode) → VARCHAR
 /// Ensemble vote over registered models: mode 'hard' = majority (rounded
@@ -197,13 +200,12 @@ impl VArrowScalar for VotingFn {
 
         let names: Vec<String> = serde_json::from_str(names_json)
             .map_err(|e| format!("Invalid model names JSON: {e}"))?;
-        let x: Vec<f64> = serde_json::from_str(x_json)
-            .map_err(|e| format!("Invalid features JSON: {e}"))?;
+        let x: Vec<f64> =
+            serde_json::from_str(x_json).map_err(|e| format!("Invalid features JSON: {e}"))?;
         let mode = crate::train::voting::VotingMode::parse(mode_str)
             .ok_or_else(|| format!("Invalid voting mode: '{mode_str}' (hard|mean)"))?;
 
-        let votes = crate::train::voting::member_predictions(&names, &x)
-            .map_err(|e| e)?;
+        let votes = crate::train::voting::member_predictions(&names, &x).map_err(|e| e)?;
         let result = crate::train::voting::vote(&names, &x, mode).map_err(|e| e)?;
         let out_json = serde_json::json!({
             "votes": votes,
@@ -339,6 +341,302 @@ impl VArrowScalar for OlsFn {
         }
         let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         let json = ols_from_json(&arg_refs)?;
+        let out = StringArray::from(vec![Some(json); n]);
+        Ok(Arc::new(out))
+    }
+
+    fn signatures() -> Vec<ArrowFunctionSignature> {
+        vec![ArrowFunctionSignature::variadic(
+            DataType::Utf8,
+            DataType::Utf8,
+        )]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mendelian Randomization scalar functions (v0.16)
+// ---------------------------------------------------------------------------
+// All take JSON-array string arguments and return a JSON object, matching the
+// ml_ols / ml_smote convention. Matrix arguments (instruments, covariates) are
+// JSON arrays-of-arrays, e.g. "[[0.1,0.2],[0.3,0.4]]".
+
+/// Parse a JSON array-of-arrays into rows.
+fn parse_f64_matrix(s: &str) -> Result<Vec<Vec<f64>>, Box<dyn Error>> {
+    serde_json::from_str(s).map_err(|e| format!("Invalid JSON matrix '{s}': {e}").into())
+}
+
+/// ml_iv_2sls(exposure, instrument, outcome[, covariates]) → JSON
+/// Individual-level two-stage least squares.
+pub struct Iv2SlsFn;
+
+impl VArrowScalar for Iv2SlsFn {
+    type State = ();
+
+    fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
+        let n = input.num_rows();
+        let exposure = parse_f64_json(col_str(&input, 0)?)?;
+        let instrument = parse_f64_matrix(col_str(&input, 1)?)?;
+        let outcome = parse_f64_json(col_str(&input, 2)?)?;
+        let covariates = if input.num_columns() > 3 && !col_str(&input, 3)?.is_empty() {
+            parse_f64_matrix(col_str(&input, 3)?)?
+        } else {
+            vec![]
+        };
+        let r = crate::train::iv::two_stage_ls(&exposure, &instrument, &outcome, &covariates)?;
+        let json = serde_json::json!({
+            "beta": r.beta, "se": r.se, "t_stat": r.t_stat, "p_value": r.p_value,
+            "f_stat": r.f_stat, "n": r.n, "n_instruments": r.n_instruments,
+        })
+        .to_string();
+        let out = StringArray::from(vec![Some(json); n]);
+        Ok(Arc::new(out))
+    }
+
+    fn signatures() -> Vec<ArrowFunctionSignature> {
+        vec![ArrowFunctionSignature::variadic(
+            DataType::Utf8,
+            DataType::Utf8,
+        )]
+    }
+}
+
+/// Parse the four summary-data arrays shared by the MR functions.
+fn parse_mr_summary(
+    input: &RecordBatch,
+) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>), Box<dyn Error>> {
+    let be = parse_f64_json(col_str(&input, 0)?)?;
+    let se_e = parse_f64_json(col_str(&input, 1)?)?;
+    let bo = parse_f64_json(col_str(&input, 2)?)?;
+    let se_o = parse_f64_json(col_str(&input, 3)?)?;
+    Ok((be, se_e, bo, se_o))
+}
+
+/// ml_ivw(beta_exposure, se_exposure, beta_outcome, se_outcome[, random]) → JSON
+pub struct IvwFn;
+
+impl VArrowScalar for IvwFn {
+    type State = ();
+
+    fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
+        let n = input.num_rows();
+        let (be, se_e, bo, se_o) = parse_mr_summary(&input)?;
+        let r = crate::train::iv::ivw(&be, &se_e, &bo, &se_o)?;
+        let json = serde_json::json!({
+            "beta": r.beta, "se": r.se, "p_value": r.p_value,
+            "q_stat": r.q_stat, "q_p_value": r.q_p_value,
+            "i_squared": r.i_squared, "n_snps": r.n_snps,
+        })
+        .to_string();
+        let out = StringArray::from(vec![Some(json); n]);
+        Ok(Arc::new(out))
+    }
+
+    fn signatures() -> Vec<ArrowFunctionSignature> {
+        vec![ArrowFunctionSignature::variadic(
+            DataType::Utf8,
+            DataType::Utf8,
+        )]
+    }
+}
+
+/// ml_mr_egger(beta_exposure, se_exposure, beta_outcome, se_outcome[, orientate]) → JSON
+pub struct MrEggerFn;
+
+impl VArrowScalar for MrEggerFn {
+    type State = ();
+
+    fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
+        let n = input.num_rows();
+        let (be, se_e, bo, se_o) = parse_mr_summary(&input)?;
+        let r = crate::train::iv::mr_egger(&be, &se_e, &bo, &se_o)?;
+        let json = serde_json::json!({
+            "intercept": r.intercept, "se_intercept": r.se_intercept,
+            "p_intercept": r.p_intercept, "beta": r.beta, "se_beta": r.se_beta,
+            "p_beta": r.p_beta, "q_stat": r.q_stat, "q_p_value": r.q_p_value,
+            "n_snps": r.n_snps,
+        })
+        .to_string();
+        let out = StringArray::from(vec![Some(json); n]);
+        Ok(Arc::new(out))
+    }
+
+    fn signatures() -> Vec<ArrowFunctionSignature> {
+        vec![ArrowFunctionSignature::variadic(
+            DataType::Utf8,
+            DataType::Utf8,
+        )]
+    }
+}
+
+/// ml_weighted_median(beta_exposure, se_exposure, beta_outcome, se_outcome) → JSON
+pub struct WeightedMedianFn;
+
+impl VArrowScalar for WeightedMedianFn {
+    type State = ();
+
+    fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
+        let n = input.num_rows();
+        let (be, se_e, bo, se_o) = parse_mr_summary(&input)?;
+        let n_boot = if input.num_columns() > 4 {
+            let s = col_str(&input, 4)?;
+            serde_json::from_str::<f64>(s)
+                .or_else(|_| {
+                    parse_f64_json(s).and_then(|v| {
+                        v.first()
+                            .copied()
+                            .ok_or_else(|| -> Box<dyn Error> { "empty array".into() })
+                    })
+                })?
+                .max(0.0) as usize
+        } else {
+            1000
+        };
+        let r = crate::train::iv::weighted_median(&be, &se_e, &bo, &se_o, n_boot)?;
+        let json = serde_json::json!({
+            "beta": r.beta, "se": r.se, "p_value": r.p_value, "n_boot": r.n_boot,
+        })
+        .to_string();
+        let out = StringArray::from(vec![Some(json); n]);
+        Ok(Arc::new(out))
+    }
+
+    fn signatures() -> Vec<ArrowFunctionSignature> {
+        vec![ArrowFunctionSignature::variadic(
+            DataType::Utf8,
+            DataType::Utf8,
+        )]
+    }
+}
+
+/// ml_mr_presso(beta_exposure, se_exposure, beta_outcome, se_outcome) → JSON
+pub struct MrPressoFn;
+
+impl VArrowScalar for MrPressoFn {
+    type State = ();
+
+    fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
+        let n = input.num_rows();
+        let (be, se_e, bo, se_o) = parse_mr_summary(&input)?;
+        let r = crate::train::iv::mr_presso(&be, &se_e, &bo, &se_o)?;
+        let json = serde_json::json!({
+            "method": "presso-approx",
+            "note": "Bonferroni chi-square outlier screen; NOT the full Verbanck 2018 simulation-based global test",
+            "global_q": r.global_q, "global_p": r.global_p,
+            "n_outliers": r.n_outliers, "outlier_indices": r.outlier_indices,
+            "beta": r.beta, "se": r.se, "p_value": r.p_value,
+        })
+        .to_string();
+        let out = StringArray::from(vec![Some(json); n]);
+        Ok(Arc::new(out))
+    }
+
+    fn signatures() -> Vec<ArrowFunctionSignature> {
+        vec![ArrowFunctionSignature::variadic(
+            DataType::Utf8,
+            DataType::Utf8,
+        )]
+    }
+}
+
+/// ml_cochran_q(beta_exposure, se_exposure, beta_outcome, se_outcome) → JSON
+pub struct CochranQFn;
+
+impl VArrowScalar for CochranQFn {
+    type State = ();
+
+    fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
+        let n = input.num_rows();
+        let (be, se_e, bo, se_o) = parse_mr_summary(&input)?;
+        let r = crate::train::iv::cochran_q(&be, &se_e, &bo, &se_o)?;
+        let json = serde_json::json!({
+            "q_stat": r.q_stat, "p_value": r.p_value,
+            "i_squared": r.i_squared, "df": r.df,
+        })
+        .to_string();
+        let out = StringArray::from(vec![Some(json); n]);
+        Ok(Arc::new(out))
+    }
+
+    fn signatures() -> Vec<ArrowFunctionSignature> {
+        vec![ArrowFunctionSignature::variadic(
+            DataType::Utf8,
+            DataType::Utf8,
+        )]
+    }
+}
+
+/// ml_steiger(r2_xy, r2_yx, n) → JSON
+/// Directionality test. r2_* are DOUBLE scalars passed as JSON numbers.
+pub struct SteigerFn;
+
+impl VArrowScalar for SteigerFn {
+    type State = ();
+
+    fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
+        let n = input.num_rows();
+        // Accept bare scalars ("0.3") or one-element arrays ("[0.3]").
+        let scalar = |i: usize| -> Result<f64, Box<dyn Error>> {
+            let s = col_str(&input, i)?;
+            serde_json::from_str::<f64>(s).or_else(|_| {
+                parse_f64_json(s).and_then(|v| {
+                    v.first()
+                        .copied()
+                        .ok_or_else(|| -> Box<dyn Error> { "empty array".into() })
+                })
+            })
+        };
+        let r2_xy = scalar(0)?;
+        let r2_yx = scalar(1)?;
+        let n_samples = scalar(2)?;
+        let r = crate::train::iv::steiger_test(r2_xy, r2_yx, n_samples as usize)?;
+        let json = serde_json::json!({
+            "direction": r.direction, "z_stat": r.z_stat, "p_value": r.p_value,
+        })
+        .to_string();
+        let out = StringArray::from(vec![Some(json); n]);
+        Ok(Arc::new(out))
+    }
+
+    fn signatures() -> Vec<ArrowFunctionSignature> {
+        vec![ArrowFunctionSignature::variadic(
+            DataType::Utf8,
+            DataType::Utf8,
+        )]
+    }
+}
+
+/// ml_radial_mr(beta_exposure, se_exposure, beta_outcome, se_outcome[, threshold]) → JSON
+pub struct RadialMrFn;
+
+impl VArrowScalar for RadialMrFn {
+    type State = ();
+
+    fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
+        let n = input.num_rows();
+        let (be, se_e, bo, se_o) = parse_mr_summary(&input)?;
+        let threshold = if input.num_columns() > 4 {
+            let s = col_str(&input, 4)?;
+            // accept either a bare scalar ("3.0") or a one-element array ("[3.0]")
+            serde_json::from_str::<f64>(s).or_else(|_| {
+                parse_f64_json(s).and_then(|v| {
+                    v.first()
+                        .copied()
+                        .ok_or_else(|| -> Box<dyn Error> { "empty array".into() })
+                })
+            })?
+        } else {
+            // 5.0 sigma-hats: threshold is in units of the robust scale estimate
+            // sigma_hat = 1.4826 * MAD(signed residuals), so 5.0 is a true
+            // 5-sigma screen (~6e-7 two-sided FP rate per SNP under
+            // Gaussian residuals). See radial_mr docs.
+            5.0
+        };
+        let r = crate::train::iv::radial_mr(&be, &se_e, &bo, &se_o, threshold)?;
+        let json = serde_json::json!({
+            "beta": r.beta, "se": r.se, "p_value": r.p_value,
+            "n_outliers": r.n_outliers, "outlier_indices": r.outlier_indices,
+        })
+        .to_string();
         let out = StringArray::from(vec![Some(json); n]);
         Ok(Arc::new(out))
     }

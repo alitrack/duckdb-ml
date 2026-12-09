@@ -3,6 +3,7 @@ pub mod automl;
 pub mod cross_validate;
 pub mod deploy;
 pub mod embed;
+pub mod leiden;
 pub mod load;
 pub mod metrics;
 pub mod model;
@@ -63,6 +64,19 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     con.register_scalar_function::<scalar::KmTrainFn>("ml_km_train")?;
     con.register_scalar_function::<scalar::SmoteFn>("ml_smote")?;
     con.register_scalar_function::<scalar::VotingFn>("ml_voting")?;
+
+    // v0.16: Mendelian Randomization (individual-level 2SLS + summary-data)
+    con.register_scalar_function::<scalar::Iv2SlsFn>("ml_iv_2sls")?;
+    con.register_scalar_function::<scalar::IvwFn>("ml_ivw")?;
+    con.register_scalar_function::<scalar::MrEggerFn>("ml_mr_egger")?;
+    con.register_scalar_function::<scalar::WeightedMedianFn>("ml_weighted_median")?;
+    con.register_scalar_function::<scalar::MrPressoFn>("ml_mr_presso")?;
+    con.register_scalar_function::<scalar::CochranQFn>("ml_cochran_q")?;
+    con.register_scalar_function::<scalar::SteigerFn>("ml_steiger")?;
+    con.register_scalar_function::<scalar::RadialMrFn>("ml_radial_mr")?;
+
+    // v0.15: graph algorithms — Leiden community detection
+    con.register_scalar_function::<leiden::LeidenFn>("ml_leiden")?;
 
     log::info!("duckdb_ml initialized successfully");
     Ok(())
