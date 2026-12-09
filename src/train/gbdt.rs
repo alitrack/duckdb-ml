@@ -76,13 +76,7 @@ fn sigmoid(z: f64) -> f64 {
 /// GradientBoostingClassifier does (MSE splits on the gradient, Newton
 /// leaves). `g`/`h` are the arrays the tree was built on (already
 /// subsampled if applicable).
-fn apply_newton_leaves(
-    tree: &mut TreeNode,
-    x: &[Vec<f64>],
-    g: &[f64],
-    h: &[f64],
-    indices: &[usize],
-) {
+fn apply_newton_leaves(tree: &mut TreeNode, x: &[Vec<f64>], g: &[f64], h: &[f64], indices: &[usize]) {
     match tree {
         TreeNode::Leaf { value } => {
             let mut gs = 0.0f64;
@@ -181,9 +175,7 @@ pub fn train_gbdt(
                 let selected: Vec<usize> = (0..n_samples).step_by(step).take(n_sub).collect();
                 let xs: Vec<Vec<f64>> = selected.iter().map(|&i| x[i].clone()).collect();
                 let ts: Vec<f64> = selected.iter().map(|&i| targets[i]).collect();
-                let hs = hessian
-                    .as_ref()
-                    .map(|h| selected.iter().map(|&i| h[i]).collect());
+                let hs = hessian.as_ref().map(|h| selected.iter().map(|&i| h[i]).collect());
                 (xs, ts, hs)
             } else {
                 (x.to_vec(), targets, hessian)
@@ -260,7 +252,10 @@ pub fn train_gbdt_softmax(
         // softmax probabilities from current raw scores
         let mut p = vec![vec![0.0f64; num_class]; n_samples];
         for i in 0..n_samples {
-            let m = raw[i].iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            let m = raw[i]
+                .iter()
+                .cloned()
+                .fold(f64::NEG_INFINITY, f64::max);
             let mut z = 0.0f64;
             for k in 0..num_class {
                 p[i][k] = (raw[i][k] - m).exp();
@@ -702,13 +697,10 @@ mod tests {
         // regression objective
         let json = ensemble.to_xgb_json("reg:squarederror");
         assert!(json.contains("reg:squarederror"));
-        assert!(
-            json.contains(&format!("{:.12E}", ensemble.initial_prediction)),
-            "base_score must be the training mean, got {}",
-            json
-        );
-        let model =
-            crate::model::xgboost::XgbModel::from_json(json.as_bytes()).expect("JSON must parse");
+        assert!(json.contains(&format!("{:.12E}", ensemble.initial_prediction)),
+            "base_score must be the training mean, got {}", json);
+        let model = crate::model::xgboost::XgbModel::from_json(json.as_bytes())
+            .expect("JSON must parse");
         for xi in &x {
             let a = ensemble.predict(xi);
             let b = model.predict(xi).expect("predict");
@@ -742,13 +734,9 @@ mod tests {
         // With the logistic objective (Newton leaves, raw scale = logit),
         // sigmoid(raw) must separate the classes again.
         let rng = |seed: u64| {
-            let mut s = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
+            let mut s = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             move || {
-                s = s
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 ((s >> 33) as f64 / (1u64 << 31) as f64) - 1.0 // ~[-1, 1]
             }
         };
@@ -790,13 +778,9 @@ mod tests {
         // three well-separated blobs → softmax GBDT must classify, and the
         // JSON roundtrip (multi:softprob) must reproduce the accuracy
         let mut r = |seed: u64| {
-            let mut s = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
+            let mut s = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             move || {
-                s = s
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 ((s >> 33) as f64 / (1u64 << 31) as f64) - 1.0
             }
         };

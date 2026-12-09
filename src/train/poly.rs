@@ -56,26 +56,11 @@ mod tests {
     fn fits_quadratic_exactly() {
         // y = 1 + 2x − 3x²  on single feature
         let x: Vec<Vec<f64>> = (0..20).map(|i| vec![i as f64 / 2.0]).collect();
-        let y: Vec<f64> = x
-            .iter()
-            .map(|r| 1.0 + 2.0 * r[0] - 3.0 * r[0] * r[0])
-            .collect();
+        let y: Vec<f64> = x.iter().map(|r| 1.0 + 2.0 * r[0] - 3.0 * r[0] * r[0]).collect();
         let r = train(&x, &y, 2, 0.0).unwrap();
         // coefficients = [x^1, x^2, intercept] → [2, -3, 1]
-        assert!(
-            (r.coefficients[0] - 2.0).abs() < 1e-8,
-            "{:?}",
-            r.coefficients
-        );
-        assert!(
-            (r.coefficients[1] + 3.0).abs() < 1e-8,
-            "{:?}",
-            r.coefficients
-        );
-        assert!(
-            (r.coefficients[2] - 1.0).abs() < 1e-8,
-            "{:?}",
-            r.coefficients
-        );
+        assert!((r.coefficients[0] - 2.0).abs() < 1e-8, "{:?}", r.coefficients);
+        assert!((r.coefficients[1] + 3.0).abs() < 1e-8, "{:?}", r.coefficients);
+        assert!((r.coefficients[2] - 1.0).abs() < 1e-8, "{:?}", r.coefficients);
     }
 }

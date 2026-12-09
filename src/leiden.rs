@@ -39,11 +39,12 @@
 
 use std::collections::HashMap;
 
+
 use arrow::array::Array;
 use arrow::array::ArrayRef;
 use arrow::array::StringArray;
-use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
+use arrow::datatypes::DataType;
 use duckdb::vscalar::arrow::{ArrowFunctionSignature, VArrowScalar};
 use serde::Serialize;
 use std::error::Error;
@@ -128,19 +129,25 @@ fn move_gain(
     wint: &[f64],
     deg: &[f64],
 ) -> f64 {
-    let w_v_a: f64 = g.adj[v]
+    let w_v_a: f64 = g
+        .adj[v]
         .iter()
         .filter(|(u, _)| part[*u] == a)
         .map(|(_, w)| *w)
         .sum();
-    let w_v_b: f64 = g.adj[v]
+    let w_v_b: f64 = g
+        .adj[v]
         .iter()
         .filter(|(u, _)| part[*u] == b)
         .map(|(_, w)| *w)
         .sum();
     let kv = g.k[v];
     let before = contrib(wint[a], deg[a], g) + contrib(wint[b], deg[b], g);
-    let after = contrib(wint[a] - w_v_a, deg[a] - kv, g) + contrib(wint[b] + w_v_b, deg[b] + kv, g);
+    let after = contrib(
+        wint[a] - w_v_a,
+        deg[a] - kv,
+        g,
+    ) + contrib(wint[b] + w_v_b, deg[b] + kv, g);
     after - before
 }
 
@@ -199,12 +206,14 @@ fn local_move(g: &Graph, part: &mut [usize]) {
                 }
             }
             if best != cv {
-                let w_cv: f64 = g.adj[v]
+                let w_cv: f64 = g
+                    .adj[v]
                     .iter()
                     .filter(|(u, _)| part[*u] == cv)
                     .map(|(_, w)| *w)
                     .sum();
-                let w_cb: f64 = g.adj[v]
+                let w_cb: f64 = g
+                    .adj[v]
                     .iter()
                     .filter(|(u, _)| part[*u] == best)
                     .map(|(_, w)| *w)
@@ -226,11 +235,13 @@ fn coarsen(g: &Graph, part: &[usize]) -> (Graph, Vec<usize>) {
     let mut m = 0;
     let mut membership = vec![0usize; n];
     for v in 0..n {
-        let id = *map.entry(part[v]).or_insert_with(|| {
-            let i = m;
-            m += 1;
-            i
-        });
+        let id = *map
+            .entry(part[v])
+            .or_insert_with(|| {
+                let i = m;
+                m += 1;
+                i
+            });
         membership[v] = id;
     }
     let mut wmap: HashMap<(usize, usize), f64> = HashMap::new();
@@ -255,7 +266,10 @@ fn coarsen(g: &Graph, part: &[usize]) -> (Graph, Vec<usize>) {
     }
     let mut k = vec![0.0; m];
     for c in 0..m {
-        k[c] = (0..n).filter(|&v| membership[v] == c).map(|v| g.k[v]).sum();
+        k[c] = (0..n)
+            .filter(|&v| membership[v] == c)
+            .map(|v| g.k[v])
+            .sum();
     }
     // M is conserved across levels (with the dedup build_graph, m = sum(k)/2
     // holds at every level), so the coarsened level keeps the parent total.
@@ -374,11 +388,13 @@ fn parse_edges(json: &str) -> Result<(Vec<String>, Vec<(usize, usize, f64)>), St
     let mut idmap: HashMap<String, usize> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut get = |s: &str| -> usize {
-        *idmap.entry(s.to_string()).or_insert_with(|| {
-            let i = order.len();
-            order.push(s.to_string());
-            i
-        })
+        *idmap
+            .entry(s.to_string())
+            .or_insert_with(|| {
+                let i = order.len();
+                order.push(s.to_string());
+                i
+            })
     };
     let mut edges: Vec<(usize, usize, f64)> = Vec::new();
     for e in arr {
@@ -421,7 +437,13 @@ pub fn leiden_from_json(json: &str) -> Result<String, String> {
                 community: r.community[i],
             })
             .collect(),
-        community: r.community.iter().copied().max().unwrap_or(0) + 1,
+        community: r
+            .community
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            + 1,
         modularity: r.modularity,
         levels: r.levels,
     };
@@ -453,7 +475,7 @@ impl VArrowScalar for LeidenFn {
             }
         }
         let arr: StringArray = out.into();
-
+        
         Ok(Arc::new(arr))
     }
 
@@ -495,13 +517,7 @@ mod tests {
         let (e, n) = two_block_edges();
         let r = leiden(&e, n);
         let kc = *r.community.iter().max().unwrap_or(&0) + 1;
-        assert_eq!(
-            kc,
-            2,
-            "expect 2 blocks; got {} communities sizes {:?}",
-            kc,
-            r.community.iter().collect::<Vec<_>>()
-        );
+        assert_eq!(kc, 2, "expect 2 blocks; got {} communities sizes {:?}", kc, r.community.iter().collect::<Vec<_>>());
         assert_eq!(r.community[0], r.community[1]);
         assert_eq!(r.community[0], r.community[4]);
         assert_eq!(r.community[5], r.community[9]);
@@ -579,10 +595,7 @@ mod tests {
             part[v] = to;
             let q_after = q(&g, &part);
             let err = (delta - (q_after - q_before)).abs();
-            assert!(
-                err < 1e-9,
-                "delta {delta} vs actual {q_after} {q_before} err {err}"
-            );
+            assert!(err < 1e-9, "delta {delta} vs actual {q_after} {q_before} err {err}");
         }
     }
 }

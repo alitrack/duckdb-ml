@@ -24,7 +24,11 @@ impl VotingMode {
 }
 
 /// Aggregate predictions of the named registered models for one feature row.
-pub fn vote(model_names: &[String], features: &[f64], mode: VotingMode) -> Result<f64, String> {
+pub fn vote(
+    model_names: &[String],
+    features: &[f64],
+    mode: VotingMode,
+) -> Result<f64, String> {
     assert!(!model_names.is_empty(), "at least one model required");
     let registry = crate::model::global_registry();
     let mut preds = Vec::with_capacity(model_names.len());

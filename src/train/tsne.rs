@@ -109,9 +109,7 @@ pub fn train(
 
     // 2. deterministic Gaussian init
     let mut st = 0x5EED_CAFE_1234_5678u64;
-    let mut y: Vec<[f64; 2]> = (0..n)
-        .map(|_| [randn(&mut st) * 1e-4, randn(&mut st) * 1e-4])
-        .collect();
+    let mut y: Vec<[f64; 2]> = (0..n).map(|_| [randn(&mut st) * 1e-4, randn(&mut st) * 1e-4]).collect();
     let mut vel = vec![[0.0f64; 2]; n];
 
     // early exaggeration (sklearn: p *= 12 for the first 250 iterations)
@@ -223,11 +221,7 @@ mod tests {
         }
         let w = within / wc as f64;
         let b = between / bc as f64;
-        assert!(
-            w < b * 0.5,
-            "blobs not separated: within={w} between={b} kl={}",
-            r.kl
-        );
+        assert!(w < b * 0.5, "blobs not separated: within={w} between={b} kl={}", r.kl);
         assert!(r.kl.is_finite());
     }
 

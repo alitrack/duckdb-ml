@@ -43,7 +43,10 @@ fn rand_usize(st: &mut u64, n: usize) -> usize {
 
 /// Squared Euclidean distance.
 fn dist2(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b.iter()).map(|(x, y)| (x - y).powi(2)).sum()
+    a.iter()
+        .zip(b.iter())
+        .map(|(x, y)| (x - y).powi(2))
+        .sum()
 }
 
 /// Run SMOTE on a binary-classification dataset.
@@ -68,10 +71,7 @@ pub fn smote(x: &[Vec<f64>], y: &[f64], k: usize, dup_ratio: f64) -> Result<Smot
     let mut classes: Vec<f64> = y.to_vec();
     classes.sort_by(|a, b| a.partial_cmp(b).unwrap());
     classes.dedup();
-    let counts: Vec<usize> = classes
-        .iter()
-        .map(|&c| y.iter().filter(|&&v| v == c).count())
-        .collect();
+    let counts: Vec<usize> = classes.iter().map(|&c| y.iter().filter(|&&v| v == c).count()).collect();
     let (mi, &minority_label) = classes
         .iter()
         .enumerate()

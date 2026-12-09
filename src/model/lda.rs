@@ -416,10 +416,7 @@ mod tests {
             .collect();
         let mean0: f64 = m0.iter().sum::<f64>() / m0.len() as f64;
         let mean1: f64 = m1.iter().sum::<f64>() / m1.len() as f64;
-        assert!(
-            (mean1 - mean0).abs() > 1.0,
-            "means should separate: {mean0} vs {mean1}"
-        );
+        assert!((mean1 - mean0).abs() > 1.0, "means should separate: {mean0} vs {mean1}");
     }
 
     #[test]

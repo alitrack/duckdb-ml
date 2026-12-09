@@ -42,10 +42,7 @@ static SENTENCE_REGISTRY: LazyLock<
 > = LazyLock::new(|| RwLock::new(std::collections::HashMap::new()));
 
 pub fn register_sentence(name: &str, enc: Arc<SentenceEncoder>) {
-    SENTENCE_REGISTRY
-        .write()
-        .unwrap()
-        .insert(name.to_string(), enc);
+    SENTENCE_REGISTRY.write().unwrap().insert(name.to_string(), enc);
 }
 
 pub fn get_sentence(name: &str) -> Option<Arc<SentenceEncoder>> {
@@ -59,15 +56,8 @@ fn tokenize_for(
     text: &str,
     max_len: usize,
 ) -> Result<BTreeMap<String, (Vec<usize>, Vec<i64>)>, Box<dyn Error>> {
-    let enc = tokenizer
-        .encode(text, true)
-        .map_err(|e| format!("tokenizer: {e}"))?;
-    let ids: Vec<i64> = enc
-        .get_ids()
-        .iter()
-        .take(max_len)
-        .map(|&i| i as i64)
-        .collect();
+    let enc = tokenizer.encode(text, true).map_err(|e| format!("tokenizer: {e}"))?;
+    let ids: Vec<i64> = enc.get_ids().iter().take(max_len).map(|&i| i as i64).collect();
     let seq = ids.len().max(1);
     let shape = vec![1usize, seq];
     let mut out = BTreeMap::new();
@@ -76,16 +66,10 @@ fn tokenize_for(
         out.insert("input_ids".to_string(), (shape.clone(), ids));
     }
     if has("attention_mask") {
-        out.insert(
-            "attention_mask".to_string(),
-            (shape.clone(), vec![1i64; seq]),
-        );
+        out.insert("attention_mask".to_string(), (shape.clone(), vec![1i64; seq]));
     }
     if has("token_type_ids") {
-        out.insert(
-            "token_type_ids".to_string(),
-            (shape.clone(), vec![0i64; seq]),
-        );
+        out.insert("token_type_ids".to_string(), (shape.clone(), vec![0i64; seq]));
     }
     Ok(out)
 }
@@ -177,7 +161,8 @@ impl VTab for LoadSentenceFn {
 
         let dim = {
             let names = model.session_input_names();
-            let inputs = tokenize_for(&tokenizer, &names, "dim probe", max_len)?;
+            let inputs =
+                tokenize_for(&tokenizer, &names, "dim probe", max_len)?;
             let (shape, _data) = model.embed_tokens(&inputs)?;
             *shape.last().unwrap_or(&0)
         };
@@ -250,7 +235,10 @@ impl VTab for LoadSentenceFn {
 
 pub struct EmbedSentenceFn;
 
-fn col_str(batch: &RecordBatch, idx: usize) -> Result<&StringArray, Box<dyn Error>> {
+fn col_str(
+    batch: &RecordBatch,
+    idx: usize,
+) -> Result<&StringArray, Box<dyn Error>> {
     batch
         .column(idx)
         .as_any()
@@ -261,7 +249,10 @@ fn col_str(batch: &RecordBatch, idx: usize) -> Result<&StringArray, Box<dyn Erro
 impl VArrowScalar for EmbedSentenceFn {
     type State = ();
 
-    fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
+    fn invoke(
+        _state: &Self::State,
+        input: RecordBatch,
+    ) -> Result<ArrayRef, Box<dyn Error>> {
         let n = input.num_rows();
         let name_col = col_str(&input, 0)?;
         let text_col = col_str(&input, 1)?;
