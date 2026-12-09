@@ -2,7 +2,6 @@ pub mod adaboost;
 pub mod agglomerative;
 pub mod arima;
 pub mod cox;
-pub mod tsne;
 pub mod dbscan;
 pub mod elastic_net;
 pub mod fcm;
@@ -15,15 +14,17 @@ pub mod linear;
 pub mod logistic;
 pub mod mlp;
 pub mod multilogistic;
+pub mod mvmr;
 pub mod ordinal;
 pub mod poly;
 pub mod robust;
 pub mod smote;
 pub mod svm;
 pub mod svr;
-pub mod voting;
 pub mod table_fn;
 pub mod tree;
+pub mod tsne;
+pub mod voting;
 
 /// Serialize a forest (tree list) to the model blob format:
 /// num_features u32 · tree_count u32 · per-tree [len u32, tree bytes]
@@ -261,9 +262,9 @@ pub fn train(
                 model_blob: Some(blob),
             })
         }
-        Algorithm::CoxProportionalHazards => {
-            Err("cox models are trained via ml_cox_train(model, time, event, features, params)".into())
-        }
+        Algorithm::CoxProportionalHazards => Err(
+            "cox models are trained via ml_cox_train(model, time, event, features, params)".into(),
+        ),
         Algorithm::KaplanMeier => {
             Err("kaplan-meier models are trained via ml_km_train(model, time, event)".into())
         }
@@ -304,7 +305,9 @@ pub fn train(
                 1 => svr::Kernel::Rbf,
                 2 => svr::Kernel::Polynomial,
                 3 => svr::Kernel::Sigmoid,
-                _ => return Err("svr: unknown kernel code (0=linear|1=rbf|2=poly|3=sigmoid)".into()),
+                _ => {
+                    return Err("svr: unknown kernel code (0=linear|1=rbf|2=poly|3=sigmoid)".into())
+                }
             };
             let c = params.get("c").copied().unwrap_or(1.0);
             let epsilon = params.get("epsilon").copied().unwrap_or(0.1);
@@ -313,8 +316,10 @@ pub fn train(
             let coef0 = params.get("coef0").copied().unwrap_or(0.0);
             let tol = params.get("tol").copied().unwrap_or(1e-3);
             let max_iter = params.get("max_iter").copied().unwrap_or(2000.0) as usize;
-            svr::train(x, y, kernel, c, epsilon, gamma, degree, coef0, tol, max_iter)
-                .map_err(|e| -> Box<dyn Error> { format!("svr: {e}").into() })
+            svr::train(
+                x, y, kernel, c, epsilon, gamma, degree, coef0, tol, max_iter,
+            )
+            .map_err(|e| -> Box<dyn Error> { format!("svr: {e}").into() })
         }
         Algorithm::SVM => {
             let c = params.get("c").copied().unwrap_or(1.0);
@@ -381,8 +386,9 @@ pub fn train(
                 x.len(),
                 lnk,
             );
-            let blob = crate::model::MlModel::serialize(&m)
-                .map_err(|e| -> Box<dyn Error> { format!("agglomerative serialize: {e}").into() })?;
+            let blob = crate::model::MlModel::serialize(&m).map_err(|e| -> Box<dyn Error> {
+                format!("agglomerative serialize: {e}").into()
+            })?;
             Ok(TrainingResult {
                 coefficients: vec![],
                 intercept: 0.0,
@@ -414,8 +420,7 @@ pub fn train(
             let result = adaboost::train(x, y, n_estimators)
                 .map_err(|e| -> Box<dyn Error> { format!("adaboost: {e}").into() })?;
             let n_feats = if x.is_empty() { 0 } else { x[0].len() };
-            let m =
-                crate::model::adaboost::AdaBoostModel::new(&result, n_feats, x.len());
+            let m = crate::model::adaboost::AdaBoostModel::new(&result, n_feats, x.len());
             let blob = crate::model::MlModel::serialize(&m)
                 .map_err(|e| -> Box<dyn Error> { format!("adaboost serialize: {e}").into() })?;
             Ok(TrainingResult {

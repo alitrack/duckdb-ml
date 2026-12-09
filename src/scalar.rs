@@ -649,6 +649,74 @@ impl VArrowScalar for RadialMrFn {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Multivariable Mendelian Randomization (v0.3.1)
+// ---------------------------------------------------------------------------
+// Mirrors the R MVMR package: intercept-free WLS of outcome associations on
+// exposure associations (weights 1/se_Y^2) + conditional F statistics.
+// Matrix arguments are JSON arrays-of-arrays: exposures are k x n (one row
+// per exposure), outcome arrays are length n.
+
+/// ml_mvmr_ivw(beta_exposures, se_exposures, beta_outcome, se_outcome) → JSON
+pub struct MvmrIvwFn;
+
+impl VArrowScalar for MvmrIvwFn {
+    type State = ();
+
+    fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
+        let n = input.num_rows();
+        let bx: Vec<Vec<f64>> = parse_f64_matrix(col_str(&input, 0)?)?;
+        let sx: Vec<Vec<f64>> = parse_f64_matrix(col_str(&input, 1)?)?;
+        let by = parse_f64_json(col_str(&input, 2)?)?;
+        let sy = parse_f64_json(col_str(&input, 3)?)?;
+        let r = crate::train::mvmr::mvmr_ivw(&bx, &sx, &by, &sy)?;
+        let json = serde_json::json!({
+            "beta": r.beta, "se": r.se, "t_stat": r.t_stat, "p_value": r.p_value,
+            "sigma": r.sigma, "df": r.df,
+            "n_variants": r.n_variants, "n_exposures": r.n_exposures,
+        })
+        .to_string();
+        let out = StringArray::from(vec![Some(json); n]);
+        Ok(Arc::new(out))
+    }
+
+    fn signatures() -> Vec<ArrowFunctionSignature> {
+        vec![ArrowFunctionSignature::exact(
+            vec![DataType::Utf8; 4],
+            DataType::Utf8,
+        )]
+    }
+}
+
+/// ml_mvmr_strength(beta_exposures, se_exposures) → JSON
+/// Conditional F statistics for instrument strength per exposure.
+pub struct MvmrStrengthFn;
+
+impl VArrowScalar for MvmrStrengthFn {
+    type State = ();
+
+    fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
+        let n = input.num_rows();
+        let bx: Vec<Vec<f64>> = parse_f64_matrix(col_str(&input, 0)?)?;
+        let sx: Vec<Vec<f64>> = parse_f64_matrix(col_str(&input, 1)?)?;
+        let r = crate::train::mvmr::mvmr_strength(&bx, &sx)?;
+        let json = serde_json::json!({
+            "f_stat": r.f_stat,
+            "n_exposures": r.f_stat.len(),
+        })
+        .to_string();
+        let out = StringArray::from(vec![Some(json); n]);
+        Ok(Arc::new(out))
+    }
+
+    fn signatures() -> Vec<ArrowFunctionSignature> {
+        vec![ArrowFunctionSignature::exact(
+            vec![DataType::Utf8; 2],
+            DataType::Utf8,
+        )]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

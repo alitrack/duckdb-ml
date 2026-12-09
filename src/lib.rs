@@ -75,6 +75,10 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     con.register_scalar_function::<scalar::SteigerFn>("ml_steiger")?;
     con.register_scalar_function::<scalar::RadialMrFn>("ml_radial_mr")?;
 
+    // v0.3.1: Multivariable MR (mirrors R MVMR package)
+    con.register_scalar_function::<scalar::MvmrIvwFn>("ml_mvmr_ivw")?;
+    con.register_scalar_function::<scalar::MvmrStrengthFn>("ml_mvmr_strength")?;
+
     // v0.15: graph algorithms — Leiden community detection
     con.register_scalar_function::<leiden::LeidenFn>("ml_leiden")?;
 
