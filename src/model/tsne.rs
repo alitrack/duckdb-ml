@@ -41,11 +41,7 @@ impl TsneModel {
         let mut best = 0usize;
         let mut best_d = f64::INFINITY;
         for (i, row) in self.x.iter().enumerate() {
-            let d: f64 = row
-                .iter()
-                .zip(f.iter())
-                .map(|(a, b)| (a - b).powi(2))
-                .sum();
+            let d: f64 = row.iter().zip(f.iter()).map(|(a, b)| (a - b).powi(2)).sum();
             if d < best_d {
                 best_d = d;
                 best = i;

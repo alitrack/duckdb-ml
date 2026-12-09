@@ -97,7 +97,10 @@ pub fn train(x: &[Vec<f64>], y: &[f64], n_estimators: usize) -> Result<AdaBoostR
         c
     };
     if classes.len() != 2 {
-        return Err(format!("adaboost: requires exactly 2 classes, got {}", classes.len()));
+        return Err(format!(
+            "adaboost: requires exactly 2 classes, got {}",
+            classes.len()
+        ));
     }
 
     let (cneg, cpos) = (classes[0], classes[1]);
@@ -180,7 +183,10 @@ mod tests {
         // (x>0 or y>0 cuts half the positives); boosting must push it higher
         let r1 = train(&x, &y, 1).unwrap();
         let acc1 = accuracy(&r1, &x, &y);
-        assert!(acc1 < 0.9, "single stump should NOT separate diagonal plane");
+        assert!(
+            acc1 < 0.9,
+            "single stump should NOT separate diagonal plane"
+        );
         let r30 = train(&x, &y, 30).unwrap();
         let acc30 = accuracy(&r30, &x, &y);
         assert!(

@@ -14,6 +14,10 @@ bincode = { version = "2", features = ["serde"] }
 log = "0.4"
 env_logger = "0.11"
 thiserror = "2"
+# Statistics: p-value distributions (normal/chi-squared/t) for MR diagnostics.
+# Mature (51M+ downloads), pure Rust, MIT — only used for CDF/inverse-CDF,
+# not for regression (repo keeps its own Gaussian-elimination OLS).
+statrs = "0.19"
 
 # Optional ONNX support
 ort = { version = "2.0.0-rc.12", optional = true }

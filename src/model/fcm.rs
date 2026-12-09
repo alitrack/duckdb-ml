@@ -91,14 +91,7 @@ mod tests {
     use super::*;
 
     fn model() -> FcmModel {
-        FcmModel::new(
-            vec![vec![0.0, 0.0], vec![6.0, 0.0]],
-            2,
-            100,
-            2,
-            2.0,
-            12,
-        )
+        FcmModel::new(vec![vec![0.0, 0.0], vec![6.0, 0.0]], 2, 100, 2, 2.0, 12)
     }
 
     #[test]
