@@ -3,6 +3,7 @@ pub mod automl;
 pub mod cross_validate;
 pub mod deploy;
 pub mod embed;
+pub mod leiden;
 pub mod load;
 pub mod metrics;
 pub mod model;
@@ -63,6 +64,9 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     con.register_scalar_function::<scalar::KmTrainFn>("ml_km_train")?;
     con.register_scalar_function::<scalar::SmoteFn>("ml_smote")?;
     con.register_scalar_function::<scalar::VotingFn>("ml_voting")?;
+
+    // v0.15: graph algorithms — Leiden community detection
+    con.register_scalar_function::<leiden::LeidenFn>("ml_leiden")?;
 
     log::info!("duckdb_ml initialized successfully");
     Ok(())
