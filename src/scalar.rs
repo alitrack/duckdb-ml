@@ -479,7 +479,12 @@ impl VArrowScalar for WeightedMedianFn {
         let (be, se_e, bo, se_o) = parse_mr_summary(&input)?;
         let n_boot = if input.num_columns() > 4 {
             let s = col_str(&input, 4)?;
-            serde_json::from_str::<f64>(s).or_else(|_| parse_f64_json(s).map(|v| v[0]))? as usize
+            serde_json::from_str::<f64>(s)
+                .or_else(|_| {
+                    parse_f64_json(s)
+                        .and_then(|v| v.first().copied().ok_or_else(|| -> Box<dyn Error> { "empty array".into() }))
+                })?
+                .max(0.0) as usize
         } else {
             1000
         };
@@ -511,6 +516,8 @@ impl VArrowScalar for MrPressoFn {
         let (be, se_e, bo, se_o) = parse_mr_summary(&input)?;
         let r = crate::train::iv::mr_presso(&be, &se_e, &bo, &se_o)?;
         let json = serde_json::json!({
+            "method": "presso-approx",
+            "note": "Bonferroni chi-square outlier screen; NOT the full Verbanck 2018 simulation-based global test",
             "global_q": r.global_q, "global_p": r.global_p,
             "n_outliers": r.n_outliers, "outlier_indices": r.outlier_indices,
             "beta": r.beta, "se": r.se, "p_value": r.p_value,
@@ -567,7 +574,9 @@ impl VArrowScalar for SteigerFn {
         // Accept bare scalars ("0.3") or one-element arrays ("[0.3]").
         let scalar = |i: usize| -> Result<f64, Box<dyn Error>> {
             let s = col_str(&input, i)?;
-            serde_json::from_str::<f64>(s).or_else(|_| parse_f64_json(s).map(|v| v[0]))
+            serde_json::from_str::<f64>(s).or_else(|_| {
+                parse_f64_json(s).and_then(|v| v.first().copied().ok_or_else(|| -> Box<dyn Error> { "empty array".into() }))
+            })
         };
         let r2_xy = scalar(0)?;
         let r2_yx = scalar(1)?;
@@ -601,7 +610,9 @@ impl VArrowScalar for RadialMrFn {
         let threshold = if input.num_columns() > 4 {
             let s = col_str(&input, 4)?;
             // accept either a bare scalar ("3.0") or a one-element array ("[3.0]")
-            serde_json::from_str::<f64>(s).or_else(|_| parse_f64_json(s).map(|v| v[0]))?
+            serde_json::from_str::<f64>(s).or_else(|_| {
+                parse_f64_json(s).and_then(|v| v.first().copied().ok_or_else(|| -> Box<dyn Error> { "empty array".into() }))
+            })?
         } else {
             3.0
         };

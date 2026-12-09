@@ -118,14 +118,16 @@ fn ols_with_intercept(
 fn normal_p_two_sided(z: f64) -> f64 {
     use statrs::distribution::{ContinuousCDF, Normal};
     let n = Normal::new(0.0, 1.0).unwrap();
-    2.0 * (1.0 - n.cdf(z.abs()))
+    // cdf(-|z|) instead of 1-cdf(|z|): no catastrophic cancellation in the tail
+    2.0 * n.cdf(-z.abs())
 }
 
 /// Two-sided p-value for Student-t with `df` degrees of freedom.
 fn t_two_sided(t: f64, df: usize) -> f64 {
     use statrs::distribution::{ContinuousCDF, StudentsT};
     match StudentsT::new(0.0, 1.0, df as f64) {
-        Ok(dist) => 2.0 * (1.0 - dist.cdf(t.abs())),
+        // cdf(-|t|) instead of 1-cdf(|t|): tail-safe
+        Ok(dist) => 2.0 * dist.cdf(-t.abs()),
         Err(_) => f64::NAN,
     }
 }
@@ -177,13 +179,21 @@ pub fn two_stage_ls(
     if m == 0 {
         return Err("2SLS: need >= 1 instrument".into());
     }
+    if instrument.iter().any(|row| row.len() != m) {
+        return Err("2SLS: ragged instrument matrix (row lengths differ)".into());
+    }
     let c = if covariates.is_empty() {
         0
     } else {
         covariates[0].len()
     };
-    if !covariates.is_empty() && covariates.len() != n {
-        return Err("2SLS: covariate row-count mismatch".into());
+    if !covariates.is_empty() {
+        if covariates.len() != n {
+            return Err("2SLS: covariate row-count mismatch".into());
+        }
+        if covariates.iter().any(|row| row.len() != c) {
+            return Err("2SLS: ragged covariate matrix (row lengths differ)".into());
+        }
     }
 
     // Stage 1 design: [1 | W | Z], target = X
@@ -250,23 +260,29 @@ pub fn two_stage_ls(
     let beta_idx = p2 - 1;
     let beta = beta2[beta_idx];
 
-    // residual variance, dof = n - p2
+    // Residual variance MUST use the ACTUAL exposure, not the stage-1 fitted
+    // values: e_i = Y_i - beta0 - beta*X_i - W*delta. Using X-hat here deletes
+    // the stage-1 residual from the second-stage error and understates sigma^2
+    // (the classic "forbidden regression" standard error).
+    if n <= p2 {
+        return Err("2SLS: insufficient observations for residual dof".into());
+    }
     let mut sse = 0.0f64;
     for i in 0..n {
-        let mut row = Vec::with_capacity(p2);
-        row.push(1.0);
+        let mut pred = beta2[0];
         if c > 0 {
-            row.extend_from_slice(&covariates[i]);
+            for (wv, &bv) in covariates[i].iter().zip(&beta2[1..1 + c]) {
+                pred += wv * bv;
+            }
         }
-        row.push(xhat[i]);
-        let pred = row.iter().zip(&beta2).map(|(a, b)| a * b).sum::<f64>();
+        pred += beta * exposure[i];
         sse += (outcome[i] - pred).powi(2);
     }
-    let dof = n.saturating_sub(p2).max(1);
+    let dof = n - p2;
     let sigma2 = sse / dof as f64;
     let se = (sigma2 * inv2[beta_idx][beta_idx]).sqrt();
     let t_stat = if se > 0.0 { beta / se } else { 0.0 };
-    let p_value = normal_p_two_sided(t_stat);
+    let p_value = t_two_sided(t_stat, dof);
 
     // First-stage F: instruments jointly explain X beyond W.
     // F = [(RSS_W - RSS_WZ)/m] / [RSS_WZ/(n - p1)]
@@ -468,7 +484,11 @@ pub fn mr_egger(
         }
         let flip = beta_exposure[j] < 0.0;
         let be = beta_exposure[j].abs();
-        let bo = if flip { -beta_outcome[j] } else { beta_outcome[j] };
+        let bo = if flip {
+            -beta_outcome[j]
+        } else {
+            beta_outcome[j]
+        };
         xs.push(be);
         ys.push(bo);
         ws.push(1.0 / se_outcome[j].powi(2));
@@ -562,11 +582,24 @@ pub fn weighted_median(
     if k < 3 || se_exposure.len() != k || beta_outcome.len() != k || se_outcome.len() != k {
         return Err("weighted_median: need >= 3 SNPs and equal-length arrays".into());
     }
+    for j in 0..k {
+        if !beta_exposure[j].is_finite()
+            || !se_exposure[j].is_finite()
+            || !beta_outcome[j].is_finite()
+            || !se_outcome[j].is_finite()
+        {
+            return Err(format!("weighted_median: SNP {j} has non-finite input").into());
+        }
+        if beta_exposure[j].abs() < 1e-12 || se_exposure[j] <= 0.0 || se_outcome[j] <= 0.0 {
+            return Err(format!(
+                "weighted_median: SNP {j} degenerate (zero/negative SE or zero exposure effect)"
+            )
+            .into());
+        }
+    }
     let n_boot = if n_boot == 0 { 1000 } else { n_boot };
 
-    let ratios: Vec<f64> = (0..k)
-        .map(|j| beta_outcome[j] / beta_exposure[j])
-        .collect();
+    let ratios: Vec<f64> = (0..k).map(|j| beta_outcome[j] / beta_exposure[j]).collect();
     let weights: Vec<f64> = (0..k)
         .map(|j| {
             let be = beta_exposure[j];
@@ -646,8 +679,12 @@ pub fn weighted_median(
 ///   result = b[below] + (b[below+1] − b[below]) · (0.5 − wsum_below) / (wsum_{below+1} − wsum_below)
 fn weighted_median_point(ratios: &[f64], weights: &[f64]) -> f64 {
     let mut order: Vec<usize> = (0..ratios.len()).collect();
-    order.sort_by(|&a, &b| ratios[a].partial_cmp(&ratios[b]).unwrap());
+    // total_cmp: IEEE total order — cannot panic on NaN
+    order.sort_by(|&a, &b| ratios[a].total_cmp(&ratios[b]));
     let total: f64 = weights.iter().sum();
+    if !total.is_finite() || total <= 0.0 {
+        return f64::NAN;
+    }
     let mut cum = 0.0f64;
     let mut wsum = Vec::with_capacity(ratios.len());
     for &idx in &order {
@@ -834,8 +871,9 @@ pub struct SteigerResult {
 /// for two-sample MR with overlapping or independent samples).
 ///
 /// Z = (z_xy − z_yx) · sqrt(n − 3) where z is Fisher's r-to-z transform of
-/// the correlation implied by r². This is the上传者 et al. variant using
-/// Fisher z; simplified but standard in practice.
+/// the correlation implied by r². Simplified single-n variant of the Steiger
+/// directionality test (see Hemani et al. 2017, Int J Epidemiol, for the
+/// two-sample formulation); valid when exposure/outcome GWAS share sample size.
 pub fn steiger_test(r2_xy: f64, r2_yx: f64, n: usize) -> Result<SteigerResult, Box<dyn Error>> {
     if n < 4 {
         return Err("steiger: need n >= 4".into());
@@ -871,11 +909,13 @@ pub struct RadialResult {
     pub outlier_indices: Vec<usize>,
 }
 
-/// Radial MR (Burgess & Thompson 2011): transform each SNP to radial
-/// coordinates (x_j = β_e/σ_e², y_j = β_o/σ_e²)... actually the standard
-/// radial transform is (1/σ_o, β_o/σ_o²) regressed through the origin with
-/// slope = causal effect; outliers are points whose studentized residual
-/// exceeds the threshold (in σ units).
+/// Radial MR outlier screening: transform each SNP to radial coordinates
+/// u_j = β_Xj/s_Yj, v_j = β_Yj/s_Yj; the origin-through slope of v on u
+/// equals the IVW estimate. SNPs whose radial residual |v_j − θ·u_j| exceeds
+/// `outlier_threshold` are flagged and excluded; the estimate is refit on
+/// survivors. NOTE: simplified residual screen (not the studentized-residual
+/// or Q-decomposition versions of Bowden 2018 / RadialMR); threshold is in
+/// raw v-units, so it scales with the magnitude of the outcome estimates.
 pub fn radial_mr(
     beta_exposure: &[f64],
     se_exposure: &[f64],
@@ -895,27 +935,18 @@ pub fn radial_mr(
     // threshold flags an outlier SNP.
     let mut xs = Vec::with_capacity(k);
     let mut ys = Vec::with_capacity(k);
-    let mut ws = Vec::with_capacity(k);
     for j in 0..k {
-        if se_outcome[j] <= 0.0 || se_exposure[j] <= 0.0 {
+        if !se_outcome[j].is_finite()
+            || !se_exposure[j].is_finite()
+            || se_outcome[j] <= 0.0
+            || se_exposure[j] <= 0.0
+        {
             return Err(format!("radial_mr: SNP {j} has non-positive SE").into());
         }
         let sy = se_outcome[j];
         xs.push(beta_exposure[j] / sy);
         ys.push(beta_outcome[j] / sy);
-        ws.push(1.0);
     }
-    // Theil-Sen-like robust init then IRLS? Keep it simple: OLS through origin,
-    // then flag |residual|/se > threshold, refit once.
-    let mut beta = {
-        let mut sxy = 0.0;
-        let mut sxx = 0.0;
-        for j in 0..k {
-            sxy += xs[j] * ys[j];
-            sxx += xs[j] * xs[j];
-        }
-        sxy / sxx
-    };
     let mut outliers = Vec::new();
     // Origin-through fit in radial coordinates: β = Σ u v / Σ u².
     let mut beta = {
@@ -1236,4 +1267,63 @@ mod tests {
         );
         assert!((r.beta - 1.0).abs() < 0.4, "beta = {}", r.beta);
     }
+
+    // ---------------- review-fix regression tests (2026-12-09) ----------------
+
+    #[test]
+    fn weighted_median_rejects_zero_exposure() {
+        // beta_exposure = 0 must be a clean error, not NaN/panic
+        let be = vec![0.0, 0.3, 0.4, 0.5];
+        let se_e = vec![0.01, 0.01, 0.01, 0.01];
+        let bo = vec![0.6, 0.7, 0.8, 0.9];
+        let se_o = vec![0.02, 0.02, 0.02, 0.02];
+        assert!(weighted_median(&be, &se_e, &bo, &se_o, 10).is_err());
+    }
+
+    #[test]
+    fn weighted_median_rejects_nonfinite() {
+        let be = vec![f64::NAN, 0.3, 0.4, 0.5];
+        let se_e = vec![0.01, 0.01, 0.01, 0.01];
+        let bo = vec![0.6, 0.7, 0.8, 0.9];
+        let se_o = vec![0.02, 0.02, 0.02, 0.02];
+        assert!(weighted_median(&be, &se_e, &bo, &se_o, 10).is_err());
+    }
+
+    #[test]
+    fn two_stage_ls_rejects_ragged_instruments() {
+        let exposure = vec![1.0, 2.0, 3.0, 4.0];
+        let instrument = vec![vec![1.0], vec![], vec![2.0], vec![3.0]]; // ragged
+        let outcome = vec![1.0, 2.0, 3.0, 4.0];
+        assert!(two_stage_ls(&exposure, &instrument, &outcome, &[]).is_err());
+    }
+
+    #[test]
+    fn two_stage_ls_rejects_insufficient_dof() {
+        // n == p2 → no residual dof → must error, not report se=0/p=1
+        let exposure = vec![1.0, 2.0];
+        let instrument = vec![vec![1.0], vec![2.0]];
+        let outcome = vec![2.0, 4.0];
+        assert!(two_stage_ls(&exposure, &instrument, &outcome, &[]).is_err());
+    }
+
+    #[test]
+    fn two_stage_ls_forbidden_se_guard() {
+        // Residual variance must use ACTUAL X: with a perfect instrument the
+        // X-hat-based SSE would be ~0 (over-fit), giving se≈0. With actual X
+        // and nonzero structural noise the se must be > 0.
+        let mut exposure = Vec::new();
+        let mut instrument = Vec::new();
+        let mut outcome = Vec::new();
+        for i in 0..50 {
+            let z = (i as f64) * 0.1 + 0.5;
+            let x = 3.0 * z + 0.05 * ((i * 7) as f64).sin();
+            let y = 2.0 * x + 0.05 * ((i * 11) as f64).cos();
+            exposure.push(x);
+            instrument.push(vec![z]);
+            outcome.push(y);
+        }
+        let r = two_stage_ls(&exposure, &instrument, &outcome, &[]).unwrap();
+        assert!(r.se > 1e-6, "se must be positive with actual-X residuals, got {}", r.se);
+    }
+
 }
