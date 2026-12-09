@@ -72,6 +72,7 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     con.register_scalar_function::<scalar::WeightedMedianFn>("ml_weighted_median")?;
     con.register_scalar_function::<scalar::MrPressoFn>("ml_mr_presso")?;
     con.register_scalar_function::<scalar::MrLeaveOneOutFn>("ml_mr_leave_one_out")?;
+    con.register_scalar_function::<scalar::MrMediationFn>("ml_mr_mediation")?;
     con.register_scalar_function::<scalar::CochranQFn>("ml_cochran_q")?;
     con.register_scalar_function::<scalar::SteigerFn>("ml_steiger")?;
     con.register_scalar_function::<scalar::RadialMrFn>("ml_radial_mr")?;

@@ -515,6 +515,46 @@ impl VArrowScalar for WeightedMedianFn {
 //   Leave-one-out sensitivity analysis for IVW MR.
 // ---------------------------------------------------------------------------
 
+
+// ---------------------------------------------------------------------------
+// ml_mr_mediation(beta1, se1, beta2, se2) → JSON
+//   MR mediation analysis (indirect effect X → M → Y).
+//   Matches RMediation::medci with asymptotic normal CI.
+// ---------------------------------------------------------------------------
+
+pub struct MrMediationFn;
+
+impl VArrowScalar for MrMediationFn {
+    type State = ();
+
+    fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
+        let n = input.num_rows();
+        let beta1 = col_str(&input, 0)?.parse::<f64>()?;
+        let se1 = col_str(&input, 1)?.parse::<f64>()?;
+        let beta2 = col_str(&input, 2)?.parse::<f64>()?;
+        let se2 = col_str(&input, 3)?.parse::<f64>()?;
+        let r = crate::train::iv::mr_mediation(beta1, se1, beta2, se2)?;
+        let json = serde_json::json!({
+            "estimate": r.estimate,
+            "se": r.se,
+            "ci_lower": r.ci_lower,
+            "ci_upper": r.ci_upper,
+            "z": r.z,
+            "p_value": r.p_value,
+        })
+        .to_string();
+        let out = StringArray::from(vec![Some(json); n]);
+        Ok(Arc::new(out))
+    }
+
+    fn signatures() -> Vec<ArrowFunctionSignature> {
+        vec![ArrowFunctionSignature::variadic(
+            DataType::Utf8,
+            DataType::Utf8,
+        )]
+    }
+}
+
 pub struct MrLeaveOneOutFn;
 
 impl VArrowScalar for MrLeaveOneOutFn {

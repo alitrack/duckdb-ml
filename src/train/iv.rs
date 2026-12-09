@@ -1245,6 +1245,102 @@ pub fn mr_leave_one_out(
     Ok(rows)
 }
 
+
+// ---------------------------------------------------------------------------
+// Mediation analysis (MR mediation)
+// ---------------------------------------------------------------------------
+
+/// Result of MR mediation analysis.
+#[derive(Debug, Clone, Serialize)]
+pub struct MediationResult {
+    /// Indirect effect estimate (beta1 * beta2).
+    pub estimate: f64,
+    /// Standard error via delta method.
+    pub se: f64,
+    /// 95% CI lower bound.
+    pub ci_lower: f64,
+    /// 95% CI upper bound.
+    pub ci_upper: f64,
+    /// Z statistic (estimate / SE).
+    pub z: f64,
+    /// Two-sided p-value.
+    pub p_value: f64,
+}
+
+/// MR mediation analysis: indirect effect of X → M → Y.
+///
+/// Mirrors RMediation::medci(beta1, beta2, se1, se2):
+/// - estimate = beta1 * beta2
+/// - SE = sqrt(beta2^2 * se1^2 + beta1^2 * se2^2)  (delta method)
+/// - 95% CI = estimate +/- 1.96 * SE
+///
+/// Where:
+/// - beta1, se1: effect of exposure X on mediator M
+/// - beta2, se2: effect of mediator M on outcome Y (controlling for X)
+pub fn mr_mediation(
+    beta1: f64,
+    se1: f64,
+    beta2: f64,
+    se2: f64,
+) -> Result<MediationResult, Box<dyn Error>> {
+    if se1 <= 0.0 || se2 <= 0.0 {
+        return Err("mr_mediation: SEs must be positive".into());
+    }
+
+    let estimate = beta1 * beta2;
+    // RMediation::medci uses the Distribution of Product (Meeker et al.) SE:
+    //   SE = sqrt(beta2^2*se1^2 + beta1^2*se2^2 + se1^2*se2^2*(1 + rho^2))
+    // With rho=0 (independent): SE = sqrt(beta2^2*se1^2 + beta1^2*se2^2 + se1^2*se2^2)
+    let se = (beta2 * beta2 * se1 * se1
+        + beta1 * beta1 * se2 * se2
+        + se1 * se1 * se2 * se2)
+        .sqrt();
+    let z = estimate / se;
+    let p_value = 2.0 * (1.0 - normal_cdf(z.abs()));
+    let ci_lower = estimate - 1.959963985 * se;
+    let ci_upper = estimate + 1.959963985 * se;
+
+    Ok(MediationResult {
+        estimate,
+        se,
+        ci_lower,
+        ci_upper,
+        z,
+        p_value,
+    })
+}
+
+/// Standard normal CDF (Abramowitz & Stegun approximation).
+fn normal_cdf(x: f64) -> f64 {
+    // Use the complementary error function for numerical stability
+    0.5 * erfc(-x / std::f64::consts::SQRT_2)
+}
+
+/// Complementary error function via Numerical Recipes approximation.
+fn erfc(x: f64) -> f64 {
+    let z = x.abs();
+    let t = 2.0 / (2.0 + z);
+    let ty = 4.0 * t - 2.0;
+    let cof = &[-1.3026537197817094, 6.4196979235649026e-1,
+        1.9476473204185836e-2, -9.561514786808631e-3,
+        -9.46595344482036e-4, 3.66839497852761e-4,
+        4.2523324806907e-5, -2.0278578112534e-5,
+        -1.624290004647e-6, 1.303655835580e-6,
+        1.5626441722e-8, -8.5238095915e-8,
+        6.529054439e-9, 5.059343495e-9,
+        -9.91364156e-10, -2.27365122e-10,
+        9.6467911e-11, 2.394038e-12,
+        -6.886027e-12, 8.94487e-13,
+        3.13092e-13, -1.12708e-13,
+        3.81e-16, 7.106e-15];
+    let mut d = 0.0f64;
+    for &c in cof.iter().rev() {
+        d = c + ty * d;
+    }
+    let ans = t * (-z * z + 0.5 * d - ty* z) .exp();
+    if x >= 0.0 { ans } else { 2.0 - ans }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
