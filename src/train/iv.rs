@@ -1065,9 +1065,10 @@ pub fn radial_mr(
     //   sigma_hat = 1.4826 * MAD(e),  e_j = v_j - beta*u_j
     // Under e ~ N(0, sigma^2) the flag rule |e_j| > threshold * sigma_hat is a
     // true `threshold`-sigma screen (threshold=5 ≈ 6e-7 two-sided FP rate).
-    // Candidates are collected in input order (BTreeSet-free: deterministic
-    // output), and the refit only commits when >= 3 SNPs survive, so beta,
-    // `outliers`, and the SE loop below always describe the same fit.
+    // Candidates are collected in input order (deterministic output; the
+    // BTreeSet below is only used for membership), and the refit only
+    // commits when >= 3 SNPs survive, so beta, `outliers`, and the SE loop
+    // below always describe the same fit.
     for _round in 0..2 {
         // Scale estimated from SIGNED residuals: sigma_hat = 1.4826 * MAD(e)
         // is Gaussian-consistent (MAD(e) -> 0.6745*sigma). Computing the MAD
@@ -1086,8 +1087,12 @@ pub fn radial_mr(
         if !(sigma_hat > 0.0) {
             break;
         }
+        // Flag on |e_j - med_e| (centered), matching the scale estimate:
+        // with an off-center fit (med_e != 0) an uncentered |e_j| would
+        // shift the whole barrier by med_e and break the "true k-sigma"
+        // claim in the docs.
         let flagged: Vec<usize> = (0..k)
-            .filter(|&j| residuals[j].abs() > outlier_threshold * sigma_hat)
+            .filter(|&j| (residuals[j] - med_e).abs() > outlier_threshold * sigma_hat)
             .collect();
         if k - flagged.len() < 3 {
             break; // would drop below the 3-SNP minimum; keep committed fit
@@ -1478,7 +1483,7 @@ mod tests {
             se_e.push(0.01 + 0.004 * mix(j, 4).abs());
             let so = 0.015 + 0.005 * mix(j, 5).abs();
             se_o.push(so);
-            // unit-scale radial noise: (bo - 1.5*be)/se_o ~ U(-1.7, 1.7)
+            // unit-scale radial noise: (bo - 1.5*be)/se_o ~ U(-3.4, 3.4)
             bo.push(1.5 * strength + so * 3.4 * mix(j, 9));
         }
 
@@ -1515,6 +1520,34 @@ mod tests {
             "5.5-sigma displacement must be excluded, got {:?}",
             at_5_5.outlier_indices
         );
+        assert_eq!(
+            at_5_5.n_outliers, 1,
+            "with 0.5-sigma margins no clean SNP should also trip"
+        );
+
+        // Negative-direction displacements (screen is symmetric in sign).
+        let neg_4_5 = {
+            let mut bo2 = bo.clone();
+            bo2[7] -= 4.5 * sigma_hat * se_o[7];
+            radial_mr(&be, &se_e, &bo2, &se_o, 5.0).unwrap()
+        };
+        assert_eq!(
+            neg_4_5.n_outliers, 0,
+            "-4.5-sigma displacement must survive a 5-sigma screen"
+        );
+        let neg_5_5 = {
+            let mut bo2 = bo.clone();
+            bo2[7] -= 5.5 * sigma_hat * se_o[7];
+            radial_mr(&be, &se_e, &bo2, &se_o, 5.0).unwrap()
+        };
+        assert!(
+            neg_5_5.outlier_indices.contains(&7),
+            "-5.5-sigma displacement must be excluded, got {:?}",
+            neg_5_5.outlier_indices
+        );
+        // NOTE: the 4.5/5.5 probes rely on the 0.5-sigma margin to the
+        // 5.0 barrier; if the noise scale or k changes, re-check this
+        // coupling (see the sigma_hat sanity range above).
     }
 
     #[test]
