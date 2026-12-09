@@ -655,7 +655,10 @@ impl VArrowScalar for RadialMrFn {
 // Mirrors the R MVMR package: intercept-free WLS of outcome associations on
 // exposure associations (weights 1/se_Y^2) + conditional F statistics.
 // Matrix arguments are JSON arrays-of-arrays: exposures are k x n (one row
-// per exposure), outcome arrays are length n.
+// per exposure), outcome arrays are length n. The whole k x n matrix must be
+// passed in a single call (not one variant per SQL row); the result JSON is
+// replicated across the rows of the calling batch, matching the convention
+// of the other ml_* scalar functions.
 
 /// ml_mvmr_ivw(beta_exposures, se_exposures, beta_outcome, se_outcome) → JSON
 pub struct MvmrIvwFn;

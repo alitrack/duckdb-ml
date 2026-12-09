@@ -37,12 +37,12 @@ pub struct MvmrStrengthResult {
     pub f_stat: Vec<f64>,
 }
 
-/// Validate the MVMR input shapes.
-fn validate_mvmr(
+/// Shape + finiteness + positivity validation shared by both MVMR entry
+/// points. Does NOT enforce the residual-df guard (that is a policy of the
+/// IVW estimator, not of the input contract).
+fn validate_mvmr_inputs(
     beta_exposure: &[Vec<f64>],
     se_exposure: &[Vec<f64>],
-    beta_outcome: &[f64],
-    se_outcome: &[f64],
 ) -> Result<(usize, usize), Box<dyn Error>> {
     let k = beta_exposure.len();
     if k == 0 {
@@ -52,13 +52,8 @@ fn validate_mvmr(
     if n == 0 {
         return Err("mvmr: need at least one variant".into());
     }
-    if n < k + 2 {
-        return Err(
-            format!("mvmr: need n >= k + 2 variants for residual df (got n={n}, k={k})").into(),
-        );
-    }
-    if se_exposure.len() != k || beta_outcome.len() != n || se_outcome.len() != n {
-        return Err("mvmr: input row/column counts disagree".into());
+    if se_exposure.len() != k {
+        return Err("mvmr: exposure/SE dimension mismatch".into());
     }
     for i in 0..k {
         if beta_exposure[i].len() != n || se_exposure[i].len() != n {
@@ -66,15 +61,41 @@ fn validate_mvmr(
         }
     }
     for j in 0..n {
-        if !beta_outcome[j].is_finite() || !se_outcome[j].is_finite() || se_outcome[j] <= 0.0 {
-            return Err(
-                format!("mvmr: variant {j} has non-finite outcome or non-positive SE").into(),
-            );
-        }
         for i in 0..k {
             if !beta_exposure[i][j].is_finite() || !se_exposure[i][j].is_finite() {
                 return Err(format!("mvmr: variant {j} exposure {i} has non-finite input").into());
             }
+            if se_exposure[i][j] <= 0.0 {
+                return Err(format!("mvmr: variant {j} exposure {i} has non-positive SE").into());
+            }
+        }
+    }
+    Ok((n, k))
+}
+
+/// IVW-specific validation: shared input contract plus the outcome arrays
+/// and the residual-df requirement (n > k so df = n - k >= 1).
+fn validate_mvmr_ivw(
+    beta_exposure: &[Vec<f64>],
+    se_exposure: &[Vec<f64>],
+    beta_outcome: &[f64],
+    se_outcome: &[f64],
+) -> Result<(usize, usize), Box<dyn Error>> {
+    let (n, k) = validate_mvmr_inputs(beta_exposure, se_exposure)?;
+    if beta_outcome.len() != n || se_outcome.len() != n {
+        return Err("mvmr: outcome arrays must have one entry per variant".into());
+    }
+    if n <= k {
+        return Err(format!(
+            "mvmr: need more variants than exposures for residual df (got n={n}, k={k})"
+        )
+        .into());
+    }
+    for j in 0..n {
+        if !beta_outcome[j].is_finite() || !se_outcome[j].is_finite() || se_outcome[j] <= 0.0 {
+            return Err(
+                format!("mvmr: variant {j} has non-finite outcome or non-positive SE").into(),
+            );
         }
     }
     Ok((n, k))
@@ -130,8 +151,17 @@ fn solve_spd(a: &[Vec<f64>], b: &[f64]) -> Result<(Vec<f64>, Vec<Vec<f64>>), Box
                 pivot = r;
             }
         }
-        if aug[pivot][col].abs() < 1e-14 {
-            return Err("mvmr: singular design matrix (collinear exposures?)".into());
+        // Relative threshold: X'WX entries scale with 1/se^2 and can span
+        // many orders of magnitude, so an absolute epsilon is meaningless.
+        let scale = aug
+            .iter()
+            .map(|r| r[col].abs())
+            .fold(0.0f64, f64::max)
+            .max(1.0);
+        if aug[pivot][col].abs() < 1e-12 * scale {
+            return Err(
+                "mvmr: singular design matrix (collinear or near-collinear exposures)".into(),
+            );
         }
         aug.swap(col, pivot);
         let p = aug[col][col];
@@ -169,7 +199,7 @@ pub fn mvmr_ivw(
     se_outcome: &[f64],
 ) -> Result<MvmrIvwResult, Box<dyn Error>> {
     let _ = se_exposure; // R's ivw_mvmr also ignores exposure SEs for the point fit
-    let (n, k) = validate_mvmr(beta_exposure, se_exposure, beta_outcome, se_outcome)?;
+    let (n, k) = validate_mvmr_ivw(beta_exposure, se_exposure, beta_outcome, se_outcome)?;
     let (beta, inv) = ivw_wls(beta_exposure, beta_outcome, se_outcome, n, k)?;
 
     // weighted RSS -> sigma;  SE_j = sigma * sqrt(inv[j][j])
@@ -190,8 +220,19 @@ pub fn mvmr_ivw(
     let mut t_stat = Vec::with_capacity(k);
     let mut p_value = Vec::with_capacity(k);
     for i in 0..k {
-        let s = (sigma * inv[i][i].max(0.0).sqrt()).max(f64::MIN_POSITIVE);
-        let t = beta[i] / s;
+        // A non-positive diagonal of (X'WX)^-1 means the solve was
+        // numerally ill-conditioned; refuse instead of clamping to a tiny
+        // SE that would fabricate astronomical t statistics. No
+        // MIN_POSITIVE-style floor either: R's lm() would emit Inf/NaN in
+        // the same situation and clamping would break bit-parity.
+        if !(inv[i][i] > 0.0) {
+            return Err(format!(
+                "mvmr: ill-conditioned design at coefficient {i}; results unreliable"
+            )
+            .into());
+        }
+        let s = sigma * inv[i][i].sqrt();
+        let t = if s > 0.0 { beta[i] / s } else { 0.0 };
         se.push(s);
         t_stat.push(t);
         p_value.push(two_sided_t(t, df));
@@ -224,29 +265,22 @@ fn two_sided_t(t: f64, df: usize) -> f64 {
 /// For exposure i, regress its variant effects on the OTHER exposures'
 /// effects (unweighted) to get delta_i; the residual variance of exposure i
 /// is then  sigma2_xi_j = se_i_j^2 + sum_{m != i} delta_im^2 * se_m_j^2;
-///   Q_i = sum_j (betaX_ij - X_{-i,j} delta_i)^2 / sigma2_xi_j   (this equals
-///         sum_j (resid_ij)^2 / sigma2_xi_j with resid from the same reg__)
-///   F_i = Q_i / n.
+///   Q_i = sum_j resid_ij^2 / sigma2_xi_j, where resid_ij is the residual
+///         of the same no-intercept regression that produced delta_i
+///   F_i = Q_i / n
+///
+/// Assumes gencov = 0 (no correlated pleiotropy between exposures); this
+/// matches MVMR's default.
 pub fn mvmr_strength(
     beta_exposure: &[Vec<f64>],
     se_exposure: &[Vec<f64>],
 ) -> Result<MvmrStrengthResult, Box<dyn Error>> {
-    let (n, k) = {
-        // light shape validation (no SE checks needed here)
-        if beta_exposure.is_empty() {
-            return Err("mvmr: need at least one exposure".into());
-        }
-        let n = beta_exposure[0].len();
-        if se_exposure.len() != beta_exposure.len() {
-            return Err("mvmr: exposure/SE dimension mismatch".into());
-        }
-        for row in beta_exposure.iter().chain(se_exposure.iter()) {
-            if row.len() != n {
-                return Err("mvmr: ragged input matrix".into());
-            }
-        }
-        (n, beta_exposure.len())
-    };
+    // Same positivity/finiteness rules as the IVW path: strength's residual
+    // variance divides by se-derived quantities, so a zero/negative exposure
+    // SE would silently deflate the denominator and inflate F.
+    validate_mvmr_inputs(beta_exposure, se_exposure)?;
+    let n = beta_exposure[0].len();
+    let k = beta_exposure.len();
 
     let mut f_stat = vec![0.0f64; k];
     for i in 0..k {
@@ -359,6 +393,47 @@ mod tests {
         // associations ~U(0.1,0.7) with se 0.01 -> z >> 10, F should be huge
         assert!(r.f_stat[0] > 10.0, "F0 = {}", r.f_stat[0]);
         assert!(r.f_stat[1] > 10.0, "F1 = {}", r.f_stat[1]);
+    }
+
+    #[test]
+    fn mvmr_ivw_rejects_zero_exposure_se() {
+        // se_exposure <= 0 must be rejected even though the IVW point fit
+        // does not use exposure SEs (shared input contract).
+        let (mut bx, mut sx, by, sy) = two_exposure_data(30, 0);
+        sx[1][7] = 0.0;
+        assert!(mvmr_ivw(&bx, &sx, &by, &sy).is_err());
+    }
+
+    #[test]
+    fn mvmr_strength_rejects_zero_exposure_se() {
+        let (mut bx, mut sx, _by, _sy) = two_exposure_data(30, 0);
+        sx[0][3] = -1.0;
+        assert!(mvmr_strength(&bx, &sx).is_err());
+    }
+
+    #[test]
+    fn mvmr_ivw_rejects_collinear_exposures() {
+        // exposure 2 == 2 * exposure 1 exactly: design must error, not
+        // return garbage via a clamped inverse diagonal.
+        let (bx, sx, by, sy) = two_exposure_data(40, 0);
+        let mut bx2 = bx.clone();
+        for j in 0..bx2[0].len() {
+            bx2[1][j] = 2.0 * bx2[0][j];
+        }
+        let mut sx2 = sx.clone();
+        for j in 0..sx2[0].len() {
+            sx2[1][j] = sx2[0][j];
+        }
+        assert!(mvmr_ivw(&bx2, &sx2, &by, &sy).is_err());
+    }
+
+    #[test]
+    fn mvmr_ivw_accepts_n_equal_k_plus_one() {
+        // df = 1 is legal (R's ivw_mvmr allows it); only n <= k errors.
+        let (bx, sx, by, sy) = two_exposure_data(3, 0); // n=3, k=2 -> df=1
+        let r = mvmr_ivw(&bx, &sx, &by, &sy).unwrap();
+        assert_eq!(r.df, 1);
+        assert!(r.se.iter().all(|s| s.is_finite()));
     }
 
     #[test]
