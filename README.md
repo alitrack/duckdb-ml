@@ -1,7 +1,7 @@
 # duckdb-ml
 
 **Lightweight, columnar-native, train+inference ML extension for DuckDB.**
-Zero Python dependencies. 34 algorithms in pure Rust.
+Zero Python dependencies. 34 algorithms + Mendelian Randomization suite in pure Rust.
 
 ```sql
 -- Train
@@ -406,8 +406,30 @@ Result JSON: `{"results":[{"row_id":1,"score":0.99},...],"scanned":N,
 - **Pure Rust XGBoost** — train GBDT ensembles, serialize to XGBoost-compatible JSON
 - **External Models** — load ONNX and pre-trained XGBoost JSON files
 - **34 algorithms** — linear, trees, boosting, neural, distance, bayesian, clustering, dim reduction
+- **Mendelian Randomization** — ivw, mr-egger, weighted median, 2SLS, presso-style outlier screening, Steiger directionality (validated against R TwoSampleMR)
 
 ## Release notes
+
+**v0.3.0** (2026-12-09)
+
+- **feat(mendelian-randomization):** 8 new SQL functions — `ml_iv_2sls` (individual-level
+  two-stage least squares with covariates and first-stage F), `ml_ivw` (inverse-variance
+  weighted, fixed/random effects, Cochran Q + I²), `ml_mr_egger` (Bowden 2015 scaled
+  parameterisation, intercept = directional pleiotropy test), `ml_weighted_median`
+  (Bowden 2016, bootstrap SE), `ml_mr_presso` (Bonferroni-χ² outlier screen — marked
+  `presso-approx` in output), `ml_cochran_q`, `ml_steiger` (directionality),
+  `ml_radial_mr` (MAD-studentised 5σ outlier screen, order-independent, deterministic
+  output indices).
+  Validated bit-identical against R `TwoSampleMR` (IVW/Egger/weighted-median) on shared
+  simulated summary data; 19 dedicated unit tests plus a calibration regression that
+  discriminates a true 5σ screen from the half-normal-MAD variant (~3σ).
+- **feat(graph):** `ml_leiden` — Leiden community detection (Traag/Waltman/van Eck 2019),
+  pure Rust, registered and unit-tested (7 self-tests incl. delta-vs-full-recompute).
+- **deps:** `statrs` 0.19 for distribution tails only (normal/t/χ² CDFs); no new heavy
+  dependencies.
+- **tests:** 231 passing (was 201 at v0.2.2).
+- **review:** five rounds of dual-model adversarial review (glm-5.3 + deepseek-v4.1,
+  cross-family swaps); all P0/P1 findings closed.
 
 **v0.2.2** (2026-12-02)
 
