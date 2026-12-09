@@ -420,16 +420,11 @@ impl VArrowScalar for IvwFn {
     fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
         let n = input.num_rows();
         let (be, se_e, bo, se_o) = parse_mr_summary(&input)?;
-        let random = if input.num_columns() > 4 {
-            col_str(&input, 4)?.eq_ignore_ascii_case("random")
-        } else {
-            false
-        };
-        let r = crate::train::iv::ivw(&be, &se_e, &bo, &se_o, random)?;
+        let r = crate::train::iv::ivw(&be, &se_e, &bo, &se_o)?;
         let json = serde_json::json!({
             "beta": r.beta, "se": r.se, "p_value": r.p_value,
             "q_stat": r.q_stat, "q_p_value": r.q_p_value,
-            "i_squared": r.i_squared, "n_snps": r.n_snps, "random_effects": random,
+            "i_squared": r.i_squared, "n_snps": r.n_snps,
         })
         .to_string();
         let out = StringArray::from(vec![Some(json); n]);
@@ -453,16 +448,12 @@ impl VArrowScalar for MrEggerFn {
     fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
         let n = input.num_rows();
         let (be, se_e, bo, se_o) = parse_mr_summary(&input)?;
-        let orientate = if input.num_columns() > 4 {
-            !col_str(&input, 4)?.eq_ignore_ascii_case("false")
-        } else {
-            true
-        };
-        let r = crate::train::iv::mr_egger(&be, &se_e, &bo, &se_o, orientate)?;
+        let r = crate::train::iv::mr_egger(&be, &se_e, &bo, &se_o)?;
         let json = serde_json::json!({
             "intercept": r.intercept, "se_intercept": r.se_intercept,
             "p_intercept": r.p_intercept, "beta": r.beta, "se_beta": r.se_beta,
-            "p_beta": r.p_beta, "q_stat": r.q_stat, "n_snps": r.n_snps,
+            "p_beta": r.p_beta, "q_stat": r.q_stat, "q_p_value": r.q_p_value,
+            "n_snps": r.n_snps,
         })
         .to_string();
         let out = StringArray::from(vec![Some(json); n]);
@@ -486,9 +477,15 @@ impl VArrowScalar for WeightedMedianFn {
     fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
         let n = input.num_rows();
         let (be, se_e, bo, se_o) = parse_mr_summary(&input)?;
-        let r = crate::train::iv::weighted_median(&be, &se_e, &bo, &se_o)?;
+        let n_boot = if input.num_columns() > 4 {
+            let s = col_str(&input, 4)?;
+            serde_json::from_str::<f64>(s).or_else(|_| parse_f64_json(s).map(|v| v[0]))? as usize
+        } else {
+            1000
+        };
+        let r = crate::train::iv::weighted_median(&be, &se_e, &bo, &se_o, n_boot)?;
         let json = serde_json::json!({
-            "beta": r.beta, "se": r.se, "p_value": r.p_value, "coverage": r.coverage,
+            "beta": r.beta, "se": r.se, "p_value": r.p_value, "n_boot": r.n_boot,
         })
         .to_string();
         let out = StringArray::from(vec![Some(json); n]);

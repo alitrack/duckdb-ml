@@ -121,6 +121,15 @@ fn normal_p_two_sided(z: f64) -> f64 {
     2.0 * (1.0 - n.cdf(z.abs()))
 }
 
+/// Two-sided p-value for Student-t with `df` degrees of freedom.
+fn t_two_sided(t: f64, df: usize) -> f64 {
+    use statrs::distribution::{ContinuousCDF, StudentsT};
+    match StudentsT::new(0.0, 1.0, df as f64) {
+        Ok(dist) => 2.0 * (1.0 - dist.cdf(t.abs())),
+        Err(_) => f64::NAN,
+    }
+}
+
 fn chi2_sf(x: f64, df: usize) -> f64 {
     use statrs::distribution::{ChiSquared, ContinuousCDF};
     match ChiSquared::new(df as f64) {
@@ -340,61 +349,62 @@ pub struct IvwResult {
     pub n_snps: usize,
 }
 
-/// Inverse-variance weighted meta-analysis of per-SNP causal ratios.
+/// Inverse-variance weighted estimate via weighted least squares, matching
+/// TwoSampleMR::mr_ivw:  lm(b_out ~ -1 + b_exp, weights = 1/se_out²).
 ///
 /// `beta_exposure` / `se_exposure` / `beta_outcome` / `se_outcome` are
 /// parallel arrays, one entry per SNP (instrument).
-/// `random_effects = true` adds the exposure-SE variance term (multiplicative
-/// random effects, Burgess–Thompson); `false` is fixed-effect.
+///
+/// SE convention (TwoSampleMR): the WLS slope SE is σ/√Σwx² with residual
+/// scale σ² = RSS/(k−1); the reported SE is divided by min(1, σ):
+///   σ ≥ 1  →  SE = 1/√Σwx²          (over-dispersed; `mr_ivw_fe`)
+///   σ < 1  →  SE = σ/√Σwx²          (`mr_ivw_mre`, random-effects-like)
 pub fn ivw(
     beta_exposure: &[f64],
     se_exposure: &[f64],
     beta_outcome: &[f64],
     se_outcome: &[f64],
-    random_effects: bool,
 ) -> Result<IvwResult, Box<dyn Error>> {
+    let _ = se_exposure; // WLS-IVW weights on outcome SE only (TwoSampleMR convention)
     let k = beta_exposure.len();
     if k == 0 || se_exposure.len() != k || beta_outcome.len() != k || se_outcome.len() != k {
         return Err("ivw: input arrays must be same length and non-empty".into());
     }
-    let mut num = 0.0f64;
-    let mut den = 0.0f64;
-    let mut ratios = Vec::with_capacity(k);
-    let mut weights = Vec::with_capacity(k);
+    let mut sxx = 0.0f64;
+    let mut sxy = 0.0f64;
     for j in 0..k {
-        if beta_exposure[j].abs() < 1e-12 || se_outcome[j] <= 0.0 || se_exposure[j] <= 0.0 {
-            return Err(format!("ivw: SNP {j} has degenerate SE or zero exposure effect").into());
+        if se_outcome[j] <= 0.0 {
+            return Err(format!("ivw: SNP {j} has non-positive outcome SE").into());
         }
-        let (r, se_r) = ratio_and_se(
-            beta_outcome[j],
-            se_outcome[j],
-            beta_exposure[j],
-            se_exposure[j],
-        );
-        let w = if random_effects {
-            1.0 / (se_r.powi(2)
-                + (se_exposure[j] / beta_exposure[j]).powi(2) * beta_outcome[j].powi(2))
-        } else {
-            1.0 / se_r.powi(2)
-        };
-        ratios.push(r);
-        weights.push(w);
-        num += w * r;
-        den += w;
+        let w = 1.0 / se_outcome[j].powi(2);
+        sxx += w * beta_exposure[j] * beta_exposure[j];
+        sxy += w * beta_exposure[j] * beta_outcome[j];
     }
-    if den <= 0.0 {
-        return Err("ivw: zero total weight".into());
+    if sxx <= 0.0 {
+        return Err("ivw: degenerate design (zero total weight)".into());
     }
-    let beta = num / den;
-    let se = (1.0 / den).sqrt();
-    let p_value = normal_p_two_sided(beta / se);
+    let beta = sxy / sxx;
 
-    // Cochran's Q with the same weights
-    let mut q = 0.0f64;
+    // residual sum of squares under the weights → σ
+    let mut rss = 0.0f64;
     for j in 0..k {
-        q += weights[j] * (ratios[j] - beta).powi(2);
+        let w = 1.0 / se_outcome[j].powi(2);
+        let r = beta_outcome[j] - beta * beta_exposure[j];
+        rss += w * r * r;
     }
     let df = k.saturating_sub(1);
+    let sigma2 = if df > 0 { rss / df as f64 } else { 0.0 };
+    let sigma = sigma2.sqrt();
+    let scale = sigma.min(1.0); // min(1, sigma)
+    let se = if scale > 0.0 {
+        (sigma / sxx.sqrt()) / scale
+    } else {
+        1.0 / sxx.sqrt()
+    };
+    let p_value = normal_p_two_sided(beta / se);
+
+    // Cochran's Q = σ² · df (TwoSampleMR convention), χ²(df)
+    let q = sigma2 * df as f64;
     let q_p_value = if df > 0 { chi2_sf(q, df) } else { 1.0 };
     let i_squared = if q > 0.0 && df > 0 {
         (((q - df as f64) / q) * 100.0).max(0.0)
@@ -423,61 +433,47 @@ pub struct EggerResult {
     pub se_beta: f64,
     pub p_beta: f64,
     pub q_stat: f64,
+    pub q_p_value: f64,
     pub n_snps: usize,
 }
 
-/// MR-Egger regression: outcome ratio regressed on exposure ratio, weighted
-/// by 1/se(outcome ratio)². Bowden et al. 2015.
+/// MR-Egger regression, matching TwoSampleMR::mr_egger_regression exactly:
 ///
-/// Model:  β_o/β_e = α + β·(β_e-direction term) + ε
-/// Implemented in the "original" parameterisation:
-///   y_j = β_o_j / β_e_j,  x_j = β_e_j (with orientation flip when
-///   `orientate` and β_e_j < 0),  weights = β_e_j² / se_o_j².
+///   1. orient: b_out *= sign(b_exp), b_exp = |b_exp|   (always)
+///   2. WLS with intercept:  lm(b_out ~ b_exp, weights = 1/se_out²)
+///   3. σ² = RSS_w/(k−2);  SE = coef_SE / min(1, σ)
+///   4. p-values from Student-t with k−2 df
+///   5. Q = σ²·(k−2),  Q_p = P(χ²_{k−2} > Q)
+///
+/// The intercept estimates the average directional pleiotropic effect;
+/// the slope is the causal estimate consistent under InSIDE.
 pub fn mr_egger(
     beta_exposure: &[f64],
     se_exposure: &[f64],
     beta_outcome: &[f64],
     se_outcome: &[f64],
-    orientate: bool,
 ) -> Result<EggerResult, Box<dyn Error>> {
+    let _ = se_exposure; // TwoSampleMR weights on outcome SE only
     let k = beta_exposure.len();
     if k < 3 || se_exposure.len() != k || beta_outcome.len() != k || se_outcome.len() != k {
         return Err("mr_egger: need >= 3 SNPs and equal-length arrays".into());
     }
-    // Bowden et al. 2015 (MR-Egger), scaled form (Bowden 2017 framework,
-    // eq. 16): with Γ̂_j = β_oj/β_ej the per-SNP ratio and γ̂_j = β_ej the
-    // exposure association, divide both sides by σ_Yj:
-    //
-    //     Γ̂_j/σ_Yj  =  μ_α·(1/σ_Yj)  +  β·(γ̂_j/σ_Yj)  +  ε_j,  Var(ε_j)=1
-    //
-    // so the regression is UNWEIGHTED OLS of y_j = Γ̂_j/σ_Yj on
-    // x_j = γ̂_j/σ_Yj with an intercept. The intercept estimates the mean
-    // pleiotropic effect μ_α (≠0 ⇔ directional pleiotropy); the slope is
-    // the InSIDE-robust causal estimate.
+    // orient
     let mut xs = Vec::with_capacity(k);
     let mut ys = Vec::with_capacity(k);
     let mut ws = Vec::with_capacity(k);
     for j in 0..k {
-        if beta_exposure[j].abs() < 1e-12 || se_outcome[j] <= 0.0 {
-            return Err(format!("mr_egger: SNP {j} degenerate").into());
+        if se_outcome[j] <= 0.0 {
+            return Err(format!("mr_egger: SNP {j} has non-positive outcome SE").into());
         }
-        let flip = orientate && beta_exposure[j] < 0.0;
-        let be = if flip {
-            -beta_exposure[j]
-        } else {
-            beta_exposure[j]
-        };
-        let bo = if flip {
-            -beta_outcome[j]
-        } else {
-            beta_outcome[j]
-        };
-        let sy = se_outcome[j];
-        xs.push(be / sy);
-        ys.push(bo / sy);
-        ws.push(1.0); // Var(ε_j) = 1 ⇒ unweighted OLS
+        let flip = beta_exposure[j] < 0.0;
+        let be = beta_exposure[j].abs();
+        let bo = if flip { -beta_outcome[j] } else { beta_outcome[j] };
+        xs.push(be);
+        ys.push(bo);
+        ws.push(1.0 / se_outcome[j].powi(2));
     }
-    // weighted least squares y = α + β x
+    // WLS with intercept: y = a + b x
     let mut sw = 0.0;
     let mut swx = 0.0;
     let mut swy = 0.0;
@@ -492,26 +488,36 @@ pub fn mr_egger(
         sxyw += w * xs[j] * ys[j];
     }
     let det = sw * sxxw - swx * swx;
-    // Scale-relative singularity check: det is in weight⁴ units, so compare
-    // against the product of the diagonal magnitudes instead of an absolute ε.
     if !(det.abs() > 1e-12 * (sw * sxxw).max(1.0)) {
         return Err("mr_egger: singular weighted normal equations".into());
     }
     let beta = (sw * sxyw - swx * swy) / det;
     let intercept = (sxxw * swy - swx * sxyw) / det;
-    // Under the scaled parameterisation Var(ε_j) = 1 exactly, so no dispersion
-    // factor is needed: Cov = inv(Z'Z) with Z'Z = [[sw, swx], [swx, sxxw]].
-    //   ⇒ var(intercept) = sxxw/det,  var(beta) = sw/det.
-    let se_intercept = (sxxw / det).sqrt();
-    let se_beta = (sw / det).sqrt();
-    let p_intercept = normal_p_two_sided(intercept / se_intercept);
-    let p_beta = normal_p_two_sided(beta / se_beta);
-    // Rücker's Q for the Egger fit (heterogeneity around the line)
-    let mut q_stat = 0.0f64;
+
+    // weighted RSS → sigma, SEs scaled by min(1, sigma), t(k-2) p-values
+    let mut rss = 0.0f64;
     for j in 0..k {
         let pred = intercept + beta * xs[j];
-        q_stat += (ys[j] - pred).powi(2);
+        rss += ws[j] * (ys[j] - pred).powi(2);
     }
+    let df = (k - 2).max(1) as f64;
+    let sigma2 = rss / df;
+    let sigma = sigma2.sqrt();
+    let scale = sigma.min(1.0);
+    let se_intercept = if scale > 0.0 {
+        (sigma * (sxxw / det).sqrt()) / scale
+    } else {
+        (sxxw / det).sqrt()
+    };
+    let se_beta = if scale > 0.0 {
+        (sigma * (sw / det).sqrt()) / scale
+    } else {
+        (sw / det).sqrt()
+    };
+    let p_intercept = t_two_sided(intercept / se_intercept, k - 2);
+    let p_beta = t_two_sided(beta / se_beta, k - 2);
+    let q_stat = rss; // = sigma² · (k−2)
+    let q_p_value = chi2_sf(q_stat, k - 2);
 
     Ok(EggerResult {
         intercept,
@@ -521,93 +527,145 @@ pub fn mr_egger(
         se_beta,
         p_beta,
         q_stat,
+        q_p_value,
         n_snps: k,
     })
 }
 
 pub struct WeightedMedianResult {
     pub beta: f64,
+    /// Bootstrap SE (TwoSampleMR convention: resample b_exp ~ N(b,se),
+    /// b_out ~ N(b,se), recompute the weighted median, take the SD).
     pub se: f64,
     pub p_value: f64,
-    /// Share of total inverse-variance weight carried by valid instruments
-    /// (should exceed 0.5 for the estimator to be consistent).
-    pub coverage: f64,
+    pub n_boot: usize,
 }
 
-/// Weighted median estimator (Bowden et al. 2016).
+/// Weighted median estimator, matching TwoSampleMR::mr_weighted_median:
 ///
-/// Sorts per-SNP ratios by outcome SE, walks cumulative inverse-variance
-/// weight until 50%, linearly interpolates the ratio at the median.
-/// Standard error via the standard asymptotic formula
-/// se = sqrt( π/2 · Σ w_j (r_j − β)² / (Σ w_j)² ) · (n/(n−1)) correction
-/// omitted; we use the common simple form.
+///   ratio_j   = b_out_j / b_exp_j
+///   VBj       = se_out²/b_exp² + b_out²·se_exp²/b_exp⁴   (delta-method variance)
+///   weights   = 1/VBj
+///   median    = interpolate at cumulative-weight 50% over sorted ratios
+///
+/// SE is the bootstrap SD over `n_boot` resamples (default 1000, matching
+/// TwoSampleMR's default_parameters()$nboot). The bootstrap is seeded
+/// deterministically (splitmix64) so results are reproducible.
 pub fn weighted_median(
     beta_exposure: &[f64],
     se_exposure: &[f64],
     beta_outcome: &[f64],
     se_outcome: &[f64],
+    n_boot: usize,
 ) -> Result<WeightedMedianResult, Box<dyn Error>> {
     let k = beta_exposure.len();
     if k < 3 || se_exposure.len() != k || beta_outcome.len() != k || se_outcome.len() != k {
         return Err("weighted_median: need >= 3 SNPs and equal-length arrays".into());
     }
-    let mut items: Vec<(f64, f64, f64)> = Vec::with_capacity(k); // (ratio, weight, se_o)
-    let mut total_w = 0.0f64;
-    for j in 0..k {
-        if beta_exposure[j].abs() < 1e-12 || se_outcome[j] <= 0.0 {
-            return Err(format!("weighted_median: SNP {j} degenerate").into());
+    let n_boot = if n_boot == 0 { 1000 } else { n_boot };
+
+    let ratios: Vec<f64> = (0..k)
+        .map(|j| beta_outcome[j] / beta_exposure[j])
+        .collect();
+    let weights: Vec<f64> = (0..k)
+        .map(|j| {
+            let be = beta_exposure[j];
+            let vb = se_outcome[j].powi(2) / (be * be)
+                + beta_outcome[j].powi(2) * se_exposure[j].powi(2) / (be.powi(4));
+            1.0 / vb
+        })
+        .collect();
+
+    let beta = weighted_median_point(&ratios, &weights);
+
+    // ---- bootstrap SE ----
+    // splitmix64 PRNG, deterministic
+    let mut state: u64 = 0x9E3779B97F4A7C15;
+    let mut next_u = || -> u64 {
+        state = state.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        z ^ (z >> 31)
+    };
+    // uniform in [-1, 1]-scaled normal via Box-Muller on (u1, u2)
+    let mut norm = || -> f64 {
+        let u1 = ((next_u() >> 11) as f64 + 0.5) / ((1u64 << 53) as f64);
+        let u2 = ((next_u() >> 11) as f64 + 0.5) / ((1u64 << 53) as f64);
+        (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+    };
+
+    let mut boot = Vec::with_capacity(n_boot);
+    let mut bexp_buf = vec![0.0f64; k];
+    let mut bout_buf = vec![0.0f64; k];
+    for _ in 0..n_boot {
+        for j in 0..k {
+            bexp_buf[j] = beta_exposure[j] + se_exposure[j] * norm();
+            bout_buf[j] = beta_outcome[j] + se_outcome[j] * norm();
         }
-        let (r, _) = ratio_and_se(
-            beta_outcome[j],
-            se_outcome[j],
-            beta_exposure[j],
-            se_exposure[j],
-        );
-        let w = 1.0 / se_outcome[j].powi(2);
-        total_w += w;
-        items.push((r, w, se_outcome[j]));
-    }
-    if total_w <= 0.0 {
-        return Err("weighted_median: zero total weight".into());
-    }
-    // sort by ratio
-    items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-    let mut cum = 0.0f64;
-    let mut beta = items[0].0;
-    for (i, (r, w, _)) in items.iter().enumerate() {
-        if cum + w >= 0.5 * total_w {
-            // linear interpolation within this item
-            let need = 0.5 * total_w - cum;
-            let frac = if *w > 0.0 { need / w } else { 0.0 };
-            let next_r = items.get(i + 1).map(|x| x.0).unwrap_or(*r);
-            beta = r + frac * (next_r - r);
-            break;
+        // guard against degenerate resamples
+        if bexp_buf.iter().any(|x| x.abs() < 1e-12) {
+            continue;
         }
-        cum += w;
+        let b_iv: Vec<f64> = (0..k).map(|j| bout_buf[j] / bexp_buf[j]).collect();
+        let b_w: Vec<f64> = (0..k)
+            .map(|j| {
+                let be = bexp_buf[j];
+                let vb = se_outcome[j].powi(2) / (be * be)
+                    + bout_buf[j].powi(2) * se_exposure[j].powi(2) / (be.powi(4));
+                1.0 / vb
+            })
+            .collect();
+        boot.push(weighted_median_point(&b_iv, &b_w));
     }
-    // SE: sqrt( pi/2 * sum w_j (r_j - beta)^2 ) / sum w_j  (Bowden 2016 eq. 3, simplified)
-    let mut s = 0.0f64;
-    for (r, w, _) in &items {
-        s += w * (r - beta).powi(2);
-    }
-    let se = ((std::f64::consts::PI / 2.0) * s).sqrt() / total_w;
-    let p_value = normal_p_two_sided(beta / se);
-    // coverage: weight share of items within ±1.96 se of median-ish core —
-    // approximate as the weight of items whose residual contributes < chi2(1, 0.95)
-    let mut core_w = 0.0f64;
-    for (r, w, _) in &items {
-        if (r - beta).abs() <= 1.96 * se.max(1e-12) {
-            core_w += w;
-        }
-    }
-    let coverage = core_w / total_w;
+    let se = if boot.len() >= 2 {
+        let m = boot.iter().sum::<f64>() / boot.len() as f64;
+        let var = boot.iter().map(|b| (b - m).powi(2)).sum::<f64>() / (boot.len() - 1) as f64;
+        var.sqrt()
+    } else {
+        0.0
+    };
+    let p_value = if se > 0.0 {
+        normal_p_two_sided(beta / se)
+    } else {
+        1.0
+    };
 
     Ok(WeightedMedianResult {
         beta,
         se,
         p_value,
-        coverage,
+        n_boot: boot.len(),
     })
+}
+
+/// The weighted-median point estimate, exactly as TwoSampleMR::weighted_median:
+///
+///   wsum_i = (cumsum_incl_i − ½·w_i) / total
+///   below  = max{ i : wsum_i < 0.5 }
+///   result = b[below] + (b[below+1] − b[below]) · (0.5 − wsum_below) / (wsum_{below+1} − wsum_below)
+fn weighted_median_point(ratios: &[f64], weights: &[f64]) -> f64 {
+    let mut order: Vec<usize> = (0..ratios.len()).collect();
+    order.sort_by(|&a, &b| ratios[a].partial_cmp(&ratios[b]).unwrap());
+    let total: f64 = weights.iter().sum();
+    let mut cum = 0.0f64;
+    let mut wsum = Vec::with_capacity(ratios.len());
+    for &idx in &order {
+        cum += weights[idx];
+        wsum.push((cum - 0.5 * weights[idx]) / total);
+    }
+    // below = last index with wsum < 0.5
+    let below = match wsum.iter().rposition(|&x| x < 0.5) {
+        Some(b) if b + 1 < wsum.len() => b,
+        _ => return ratios[order[order.len() - 1]],
+    };
+    let rb = ratios[order[below]];
+    let rn = ratios[order[below + 1]];
+    let denom = wsum[below + 1] - wsum[below];
+    if denom.abs() < 1e-15 {
+        return rb;
+    }
+    rb + (rn - rb) * (0.5 - wsum[below]) / denom
 }
 
 pub struct PressoResult {
@@ -636,7 +694,7 @@ pub fn mr_presso(
     beta_outcome: &[f64],
     se_outcome: &[f64],
 ) -> Result<PressoResult, Box<dyn Error>> {
-    let base = ivw(beta_exposure, se_exposure, beta_outcome, se_outcome, false)?;
+    let base = ivw(beta_exposure, se_exposure, beta_outcome, se_outcome)?;
     let k = beta_exposure.len();
 
     // per-SNP contribution to Q
@@ -752,7 +810,7 @@ pub fn cochran_q(
     beta_outcome: &[f64],
     se_outcome: &[f64],
 ) -> Result<CochranQResult, Box<dyn Error>> {
-    let r = ivw(beta_exposure, se_exposure, beta_outcome, se_outcome, false)?;
+    let r = ivw(beta_exposure, se_exposure, beta_outcome, se_outcome)?;
     Ok(CochranQResult {
         q_stat: r.q_stat,
         p_value: r.q_p_value,
@@ -1041,7 +1099,7 @@ mod tests {
     #[test]
     fn ivw_recovers_true_effect() {
         let (be, se_e, bo, se_o) = homogeneous_summary(50, 1.5, 1.0);
-        let r = ivw(&be, &se_e, &bo, &se_o, false).unwrap();
+        let r = ivw(&be, &se_e, &bo, &se_o).unwrap();
         assert!((r.beta - 1.5).abs() < 0.15, "beta = {}", r.beta);
         assert!(r.n_snps == 50);
     }
@@ -1053,7 +1111,7 @@ mod tests {
         for j in 20..40 {
             bo[j] = 0.2 * be[j];
         }
-        let r = ivw(&be, &se_e, &bo, &se_o, false).unwrap();
+        let r = ivw(&be, &se_e, &bo, &se_o).unwrap();
         assert!(r.q_p_value < 0.01, "Q p = {} should be tiny", r.q_p_value);
         assert!(r.i_squared > 50.0, "I² = {}", r.i_squared);
     }
@@ -1064,7 +1122,7 @@ mod tests {
         let se_e = vec![0.01];
         let bo = vec![0.5, 0.6];
         let se_o = vec![0.02, 0.02];
-        assert!(ivw(&be, &se_e, &bo, &se_o, false).is_err());
+        assert!(ivw(&be, &se_e, &bo, &se_o).is_err());
     }
 
     // ---------------- MR-Egger ----------------
@@ -1072,7 +1130,7 @@ mod tests {
     #[test]
     fn egger_no_pleiotropy_intercept_near_zero() {
         let (be, se_e, bo, se_o) = homogeneous_summary(30, 2.0, 0.5);
-        let r = mr_egger(&be, &se_e, &bo, &se_o, true).unwrap();
+        let r = mr_egger(&be, &se_e, &bo, &se_o).unwrap();
         assert!(
             r.p_intercept > 0.05,
             "intercept p = {} should be ns",
@@ -1095,7 +1153,7 @@ mod tests {
             bo.push(1.0 * exposure_effect + 0.08);
             se_o.push(0.01);
         }
-        let r = mr_egger(&be, &se_e, &bo, &se_o, true).unwrap();
+        let r = mr_egger(&be, &se_e, &bo, &se_o).unwrap();
         assert!(
             r.p_intercept < 0.05,
             "intercept p = {} should sig",
@@ -1113,13 +1171,9 @@ mod tests {
     #[test]
     fn weighted_median_recovers_effect() {
         let (be, se_e, bo, se_o) = homogeneous_summary(40, 1.2, 1.0);
-        let r = weighted_median(&be, &se_e, &bo, &se_o).unwrap();
+        let r = weighted_median(&be, &se_e, &bo, &se_o, 200).unwrap();
         assert!((r.beta - 1.2).abs() < 0.3, "beta = {}", r.beta);
-        assert!(
-            r.coverage > 0.5 || r.coverage > 0.0,
-            "coverage = {}",
-            r.coverage
-        );
+        assert!(r.se.is_finite() && r.se > 0.0, "se = {}", r.se);
     }
 
     // ---------------- MR-PRESSO ----------------
