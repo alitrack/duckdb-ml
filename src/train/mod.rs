@@ -14,6 +14,7 @@ pub mod linear;
 pub mod logistic;
 pub mod mlp;
 pub mod multilogistic;
+pub mod fracpoly;
 pub mod mvmr;
 pub mod ordinal;
 pub mod poly;
