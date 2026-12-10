@@ -12,6 +12,15 @@ SKIP_TESTS=1
 
 all: configure debug
 
+# Signature manifest for consumer side (dataapp / swanflow / agent skills).
+# `make packs-check` is the drift gate: it fails when the code surface changed
+# but packs/ml.yml was not regenerated.
+.PHONY: packs packs-check
+packs:
+	python3 scripts/gen_packs.py --write
+packs-check:
+	python3 scripts/gen_packs.py --check
+
 include extension-ci-tools/makefiles/c_api_extensions/base.Makefile
 include extension-ci-tools/makefiles/c_api_extensions/rust.Makefile
 
