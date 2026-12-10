@@ -522,6 +522,42 @@ impl VArrowScalar for WeightedMedianFn {
 //   Matches RMediation::medci with asymptotic normal CI.
 // ---------------------------------------------------------------------------
 
+
+// ---------------------------------------------------------------------------
+// ml_mv_residual(exposure_beta[], n_exposures, outcome_beta[], outcome_se[], intercept)
+//   Multivariable MR residual method (TwoSampleMR::mv_residual).
+// ---------------------------------------------------------------------------
+
+pub struct MvResidualFn;
+
+impl VArrowScalar for MvResidualFn {
+    type State = ();
+
+    fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
+        let n = input.num_rows();
+        let exposure_beta = parse_f64_json(col_str(&input, 0)?)?;
+        let n_exp: usize = col_str(&input, 1)?.trim().parse()?;
+        let outcome_beta = parse_f64_json(col_str(&input, 2)?)?;
+        let outcome_se = parse_f64_json(col_str(&input, 3)?)?;
+        let intercept = col_str(&input, 4)?.trim() == "true";
+
+        let result = crate::train::mvmr::mv_residual(
+            &exposure_beta, n_exp, &outcome_beta, &outcome_se, intercept,
+        )?;
+
+        let rows: Vec<serde_json::Value> = result.iter().map(|(b, se, p, nsnp)| {
+            serde_json::json!({"beta": b, "se": se, "p_value": p, "n_snps": nsnp})
+        }).collect();
+        let json = serde_json::to_string(&rows)?;
+        let out = StringArray::from(vec![Some(json); n]);
+        Ok(Arc::new(out))
+    }
+
+    fn signatures() -> Vec<ArrowFunctionSignature> {
+        vec![ArrowFunctionSignature::variadic(DataType::Utf8, DataType::Utf8)]
+    }
+}
+
 pub struct MrMediationFn;
 
 impl VArrowScalar for MrMediationFn {

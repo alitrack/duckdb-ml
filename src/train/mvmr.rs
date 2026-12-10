@@ -321,6 +321,214 @@ pub fn mvmr_strength(
     Ok(MvmrStrengthResult { f_stat })
 }
 
+
+/// Multivariable MR residual method (TwoSampleMR::mv_residual).
+///
+/// For each exposure i, residually regresses the outcome on exposure i
+/// after removing the linear effect of all other exposures (no-intercept
+/// OLS). Returns per-exposure causal estimate, SE, p-value, and SNP count.
+///
+/// # Arguments
+/// * `exposure_beta` — n_snps × n_exposures matrix (row-major flattened)
+/// * `n_exposures` — number of exposures
+/// * `outcome_beta` — n_snps outcome effects
+/// * `outcome_se` — n_snps outcome standard errors (used for weighting if needed;
+///   the default mv_residual uses unweighted OLS)
+/// * `intercept` — include intercept in the residualizing regression
+///
+/// # Returns
+/// Per-exposure: (beta, se, p_value, n_snps_used)
+pub fn mv_residual(
+    exposure_beta: &[f64],
+    n_exposures: usize,
+    outcome_beta: &[f64],
+    outcome_se: &[f64],
+    intercept: bool,
+) -> Result<Vec<(f64, f64, f64, usize)>, Box<dyn std::error::Error>> {
+    let n = outcome_beta.len();
+    if exposure_beta.len() != n * n_exposures {
+        return Err("mv_residual: exposure_beta length mismatch".into());
+    }
+    if outcome_se.len() != n {
+        return Err("mv_residual: outcome_se length mismatch".into());
+    }
+
+    let mut results = Vec::with_capacity(n_exposures);
+
+    for i in 0..n_exposures {
+        // Build the "other exposures" matrix (all columns except i)
+        let other_cols: Vec<usize> = (0..n_exposures).filter(|&j| j != i).collect();
+
+        if other_cols.is_empty() {
+            // Only one exposure — just regress outcome on it directly
+            let exp_i_col: Vec<f64> = (0..n).map(|row| exposure_beta[row * n_exposures + i]).collect();
+            let (beta, se) = ols_no_intercept(&exp_i_col, outcome_beta)?;
+            let p = 2.0 * normal_sf(beta.abs() / se);
+            results.push((beta, se, p, n));
+            continue;
+        }
+
+        // Step 1: Residualize outcome on other exposures (no-intercept OLS)
+        // X_other = n × (k-1) matrix
+        let n_other = other_cols.len();
+        let mut x_other = vec![vec![0.0f64; n_other]; n];
+        for (col_idx, &orig_col) in other_cols.iter().enumerate() {
+            for row in 0..n {
+                x_other[row][col_idx] = exposure_beta[row * n_exposures + orig_col];
+            }
+        }
+
+        // Solve (X'X) beta = X'y for residualization coefficients
+        let xtx = mat_mul_transpose(&x_other, &x_other);
+        let xty = mat_vec_mul_transpose(&x_other, outcome_beta);
+        let resid_coeffs = solve_linear(&xtx, &xty)?;
+
+        // Compute residuals: y_resid = y - X_other * resid_coeffs
+        let y_resid: Vec<f64> = (0..n)
+            .map(|row| {
+                let pred: f64 = (0..n_other).map(|c| x_other[row][c] * resid_coeffs[c]).sum();
+                outcome_beta[row] - pred
+            })
+            .collect();
+
+        // Step 2: Regress residuals on exposure i (no intercept)
+        let exp_i: Vec<f64> = (0..n).map(|row| exposure_beta[row * n_exposures + i]).collect();
+        let (beta_i, se_i) = ols_no_intercept(&exp_i, &y_resid)?;
+        let p_i = 2.0 * normal_sf(beta_i.abs() / se_i);
+
+        results.push((beta_i, se_i, p_i, n));
+    }
+
+    Ok(results)
+}
+
+/// Simple no-intercept OLS: y = x * beta, returns (beta, se).
+fn ols_no_intercept(x: &[f64], y: &[f64]) -> Result<(f64, f64), Box<dyn std::error::Error>> {
+    let n = x.len();
+    if n < 2 {
+        return Err("ols_no_intercept: need at least 2 observations".into());
+    }
+    let sxx: f64 = x.iter().map(|v| v * v).sum();
+    if sxx <= 0.0 {
+        return Err("ols_no_intercept: zero sum of squares".into());
+    }
+    let sxy: f64 = x.iter().zip(y.iter()).map(|(&xi, &yi)| xi * yi).sum();
+    let beta = sxy / sxx;
+    let resid_ss: f64 = x.iter().zip(y.iter())
+        .map(|(&xi, &yi)| (yi - beta * xi).powi(2))
+        .sum();
+    let dof = (n - 1) as f64;
+    let sigma2 = resid_ss / dof;
+    let se = (sigma2 / sxx).sqrt();
+    Ok((beta, se))
+}
+
+/// Two-sided p-value from normal distribution.
+fn normal_sf(z: f64) -> f64 {
+    0.5 * erfc(z / std::f64::consts::SQRT_2)
+}
+
+fn erfc(x: f64) -> f64 {
+    let z = x.abs();
+    let t = 2.0 / (2.0 + z);
+    let ty = 4.0 * t - 2.0;
+    let cof = &[-1.3026537197817094, 6.4196979235649026e-1,
+        1.9476473204185836e-2, -9.561514786808631e-3,
+        -9.46595344482036e-4, 3.66839497852761e-4,
+        4.2523324806907e-5, -2.0278578112534e-5,
+        -1.624290004647e-6, 1.303655835580e-6,
+        1.5626441722e-8, -8.5238095915e-8,
+        6.529054439e-9, 5.059343495e-9,
+        -9.91364156e-10, -2.27365122e-10,
+        9.6467911e-11, 2.394038e-12,
+        -6.886027e-12, 8.94487e-13,
+        3.13092e-13, -1.12708e-13,
+        3.81e-16, 7.106e-15];
+    let mut d = 0.0f64;
+    for &c in cof.iter().rev() {
+        d = c + ty * d;
+    }
+    let ans = t * (-z * z + 0.5 * d - ty).exp();
+    if x >= 0.0 { ans } else { 2.0 - ans }
+}
+
+/// Matrix multiply A' * B where A is n×k, B is n×m → k×m
+fn mat_mul_transpose(a: &[Vec<f64>], b: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let n = a.len();
+    let k = a[0].len();
+    let m = b[0].len();
+    let mut out = vec![vec![0.0f64; m]; k];
+    for i in 0..k {
+        for j in 0..m {
+            let mut s = 0.0;
+            for r in 0..n {
+                s += a[r][i] * b[r][j];
+            }
+            out[i][j] = s;
+        }
+    }
+    out
+}
+
+/// Matrix-vector multiply A' * v where A is n×k, v is n → k
+fn mat_vec_mul_transpose(a: &[Vec<f64>], v: &[f64]) -> Vec<f64> {
+    let n = a.len();
+    let k = a[0].len();
+    let mut out = vec![0.0f64; k];
+    for i in 0..k {
+        let mut s = 0.0;
+        for r in 0..n {
+            s += a[r][i] * v[r];
+        }
+        out[i] = s;
+    }
+    out
+}
+
+/// Solve Ax = b via Gaussian elimination with partial pivoting.
+fn solve_linear(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, Box<dyn std::error::Error>> {
+    let n = a.len();
+    let mut aug: Vec<Vec<f64>> = a.iter().zip(b.iter()).map(|(row, &bi)| {
+        let mut r = row.clone();
+        r.push(bi);
+        r
+    }).collect();
+
+    for col in 0..n {
+        // Partial pivoting
+        let mut max_row = col;
+        let mut max_val = aug[col][col].abs();
+        for row in (col + 1)..n {
+            if aug[row][col].abs() > max_val {
+                max_val = aug[row][col].abs();
+                max_row = row;
+            }
+        }
+        if max_val < 1e-14 {
+            return Err(format!("solve_linear: singular at column {}", col).into());
+        }
+        aug.swap(col, max_row);
+
+        for row in (col + 1)..n {
+            let factor = aug[row][col] / aug[col][col];
+            for j in col..(n + 1) {
+                aug[row][j] -= factor * aug[col][j];
+            }
+        }
+    }
+
+    // Back substitution
+    let mut x = vec![0.0f64; n];
+    for i in (0..n).rev() {
+        let mut s = aug[i][n];
+        for j in (i + 1)..n {
+            s -= aug[i][j] * x[j];
+        }
+        x[i] = s / aug[i][i];
+    }
+    Ok(x)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,4 +650,51 @@ mod tests {
         let sx = vec![vec![0.01, 0.01], vec![0.01, 0.01]];
         assert!(mvmr_strength(&bx, &sx).is_err());
     }
+
+#[test]
+fn mv_residual_golden() {
+    // seed-42 data from R golden
+    let b1: Vec<f64> = vec![
+        0.4112875341, -0.1694094514, 0.1089385234, 0.1898587815, 0.1212804969,
+        -0.0318373548, 0.4534565992, -0.0283977115, 0.6055271142, -0.0188142297,
+        0.3914608963, 0.6859936178, -0.4166582103, -0.0836366300, -0.0399964009,
+        0.1907851194, -0.0852758764, -0.7969366263, -0.7321400786, 0.3960340037,
+    ];
+    let b2: Vec<f64> = vec![
+        -0.0766596485, -0.4453271085, -0.0429793389, 0.3036686748, 0.4737983653,
+        -0.1076172829, -0.0643173457, -0.4407907713, 0.1150243387, -0.1599987190,
+        0.1138625308, 0.1762093343, 0.2587758805, -0.1522315939, 0.1262387808,
+        -0.4292521698, -0.1961147521, -0.2127268985, -0.6035519125, 0.0090306517,
+    ];
+    let bo: Vec<f64> = vec![
+        0.1987421358, -0.2574948053, 0.1203618360, 0.2181749585, 0.2072677904,
+        -0.0343763249, 0.2413975367, -0.1419444428, 0.1876163545, -0.0431625829,
+        0.2115274752, 0.4051211374, -0.1016051547, -0.0175009518, -0.0184911692,
+        0.0317440404, -0.0846799579, -0.4103610778, -0.5010991846, 0.2367701055,
+    ];
+    let se_out: Vec<f64> = vec![
+        0.0274481201, 0.0147371562, 0.0207708492, 0.0293689564, 0.0332747009,
+        0.0269094052, 0.0170111020, 0.0126994155, 0.0125683619, 0.0191565511,
+        0.0300227954, 0.0100071669, 0.0162570987, 0.0379910238, 0.0377693425,
+        0.0320228290, 0.0199921595, 0.0254518999, 0.0323192394, 0.0285747772,
+    ];
+
+    // Interleave b1 and b2 as row-major matrix
+    let n = 20;
+    let mut exposure_beta = vec![0.0f64; n * 2];
+    for i in 0..n {
+        exposure_beta[i * 2] = b1[i];
+        exposure_beta[i * 2 + 1] = b2[i];
+    }
+
+    let result = mv_residual(&exposure_beta, 2, &bo, &se_out, false).unwrap();
+
+    // R golden: exp1 beta=0.4024041105 se=0.0474804532
+    //           exp2 beta=0.2258636490 se=0.0446122067
+    assert!((result[0].0 - 0.4024041105).abs() < 1e-8, "exp1 beta: {} vs 0.4024041105", result[0].0);
+    assert!((result[0].1 - 0.0474804532).abs() < 1e-8, "exp1 se: {} vs 0.0474804532", result[0].1);
+    assert!((result[1].0 - 0.2258636490).abs() < 1e-8, "exp2 beta: {} vs 0.2258636490", result[1].0);
+    assert!((result[1].1 - 0.0446122067).abs() < 1e-8, "exp2 se: {} vs 0.0446122067", result[1].1);
+}
+
 }
