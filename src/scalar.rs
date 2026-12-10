@@ -515,13 +515,11 @@ impl VArrowScalar for WeightedMedianFn {
 //   Leave-one-out sensitivity analysis for IVW MR.
 // ---------------------------------------------------------------------------
 
-
 // ---------------------------------------------------------------------------
 // ml_mr_mediation(beta1, se1, beta2, se2) → JSON
 //   MR mediation analysis (indirect effect X → M → Y).
 //   Matches RMediation::medci with asymptotic normal CI.
 // ---------------------------------------------------------------------------
-
 
 // ---------------------------------------------------------------------------
 // ml_mv_residual(exposure_beta[], n_exposures, outcome_beta[], outcome_se[], intercept)
@@ -542,7 +540,11 @@ impl VArrowScalar for MvResidualFn {
         let intercept = col_str(&input, 4)?.trim() == "true";
 
         let result = crate::train::mvmr::mv_residual(
-            &exposure_beta, n_exp, &outcome_beta, &outcome_se, intercept,
+            &exposure_beta,
+            n_exp,
+            &outcome_beta,
+            &outcome_se,
+            intercept,
         )?;
 
         let rows: Vec<serde_json::Value> = result.iter().map(|(b, se, p, nsnp)| {
@@ -554,7 +556,10 @@ impl VArrowScalar for MvResidualFn {
     }
 
     fn signatures() -> Vec<ArrowFunctionSignature> {
-        vec![ArrowFunctionSignature::variadic(DataType::Utf8, DataType::Utf8)]
+        vec![ArrowFunctionSignature::variadic(
+            DataType::Utf8,
+            DataType::Utf8,
+        )]
     }
 }
 

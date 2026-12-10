@@ -321,7 +321,6 @@ pub fn mvmr_strength(
     Ok(MvmrStrengthResult { f_stat })
 }
 
-
 /// Multivariable MR residual method (TwoSampleMR::mv_residual).
 ///
 /// For each exposure i, residually regresses the outcome on exposure i
@@ -361,7 +360,9 @@ pub fn mv_residual(
 
         if other_cols.is_empty() {
             // Only one exposure — just regress outcome on it directly
-            let exp_i_col: Vec<f64> = (0..n).map(|row| exposure_beta[row * n_exposures + i]).collect();
+            let exp_i_col: Vec<f64> = (0..n)
+                .map(|row| exposure_beta[row * n_exposures + i])
+                .collect();
             let (beta, se) = ols_no_intercept(&exp_i_col, outcome_beta)?;
             let p = 2.0 * normal_sf(beta.abs() / se);
             results.push((beta, se, p, n));
@@ -386,13 +387,17 @@ pub fn mv_residual(
         // Compute residuals: y_resid = y - X_other * resid_coeffs
         let y_resid: Vec<f64> = (0..n)
             .map(|row| {
-                let pred: f64 = (0..n_other).map(|c| x_other[row][c] * resid_coeffs[c]).sum();
+                let pred: f64 = (0..n_other)
+                    .map(|c| x_other[row][c] * resid_coeffs[c])
+                    .sum();
                 outcome_beta[row] - pred
             })
             .collect();
 
         // Step 2: Regress residuals on exposure i (no intercept)
-        let exp_i: Vec<f64> = (0..n).map(|row| exposure_beta[row * n_exposures + i]).collect();
+        let exp_i: Vec<f64> = (0..n)
+            .map(|row| exposure_beta[row * n_exposures + i])
+            .collect();
         let (beta_i, se_i) = ols_no_intercept(&exp_i, &y_resid)?;
         let p_i = 2.0 * normal_sf(beta_i.abs() / se_i);
 
@@ -414,7 +419,9 @@ fn ols_no_intercept(x: &[f64], y: &[f64]) -> Result<(f64, f64), Box<dyn std::err
     }
     let sxy: f64 = x.iter().zip(y.iter()).map(|(&xi, &yi)| xi * yi).sum();
     let beta = sxy / sxx;
-    let resid_ss: f64 = x.iter().zip(y.iter())
+    let resid_ss: f64 = x
+        .iter()
+        .zip(y.iter())
         .map(|(&xi, &yi)| (yi - beta * xi).powi(2))
         .sum();
     let dof = (n - 1) as f64;
@@ -432,24 +439,42 @@ fn erfc(x: f64) -> f64 {
     let z = x.abs();
     let t = 2.0 / (2.0 + z);
     let ty = 4.0 * t - 2.0;
-    let cof = &[-1.3026537197817094, 6.4196979235649026e-1,
-        1.9476473204185836e-2, -9.561514786808631e-3,
-        -9.46595344482036e-4, 3.66839497852761e-4,
-        4.2523324806907e-5, -2.0278578112534e-5,
-        -1.624290004647e-6, 1.303655835580e-6,
-        1.5626441722e-8, -8.5238095915e-8,
-        6.529054439e-9, 5.059343495e-9,
-        -9.91364156e-10, -2.27365122e-10,
-        9.6467911e-11, 2.394038e-12,
-        -6.886027e-12, 8.94487e-13,
-        3.13092e-13, -1.12708e-13,
-        3.81e-16, 7.106e-15];
+    let cof = &[
+        -1.3026537197817094,
+        6.4196979235649026e-1,
+        1.9476473204185836e-2,
+        -9.561514786808631e-3,
+        -9.46595344482036e-4,
+        3.66839497852761e-4,
+        4.2523324806907e-5,
+        -2.0278578112534e-5,
+        -1.624290004647e-6,
+        1.303655835580e-6,
+        1.5626441722e-8,
+        -8.5238095915e-8,
+        6.529054439e-9,
+        5.059343495e-9,
+        -9.91364156e-10,
+        -2.27365122e-10,
+        9.6467911e-11,
+        2.394038e-12,
+        -6.886027e-12,
+        8.94487e-13,
+        3.13092e-13,
+        -1.12708e-13,
+        3.81e-16,
+        7.106e-15,
+    ];
     let mut d = 0.0f64;
     for &c in cof.iter().rev() {
         d = c + ty * d;
     }
     let ans = t * (-z * z + 0.5 * d - ty).exp();
-    if x >= 0.0 { ans } else { 2.0 - ans }
+    if x >= 0.0 {
+        ans
+    } else {
+        2.0 - ans
+    }
 }
 
 /// Matrix multiply A' * B where A is n×k, B is n×m → k×m
@@ -488,11 +513,15 @@ fn mat_vec_mul_transpose(a: &[Vec<f64>], v: &[f64]) -> Vec<f64> {
 /// Solve Ax = b via Gaussian elimination with partial pivoting.
 fn solve_linear(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, Box<dyn std::error::Error>> {
     let n = a.len();
-    let mut aug: Vec<Vec<f64>> = a.iter().zip(b.iter()).map(|(row, &bi)| {
-        let mut r = row.clone();
-        r.push(bi);
-        r
-    }).collect();
+    let mut aug: Vec<Vec<f64>> = a
+        .iter()
+        .zip(b.iter())
+        .map(|(row, &bi)| {
+            let mut r = row.clone();
+            r.push(bi);
+            r
+        })
+        .collect();
 
     for col in 0..n {
         // Partial pivoting
@@ -527,6 +556,177 @@ fn solve_linear(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, Box<dyn std::erro
         x[i] = s / aug[i][i];
     }
     Ok(x)
+}
+
+/// LASSO feature selection for multivariable MR (mirrors TwoSampleMR::mv_lasso_feature_selection).
+///
+/// Uses coordinate descent to solve:
+///   min_beta  (1/2n) * sum(w_i * (y_i - X_i beta)^2) + lambda * sum(|beta_j|)
+/// where w_i = 1/se_i^2 (inverse-variance weights), no intercept.
+///
+/// Returns the index of each non-zero coefficient and its value at the
+/// given lambda. The caller selects lambda via CV or a fixed threshold.
+///
+/// # Algorithm
+/// Coordinate descent with soft-thresholding. Each coordinate is updated:
+///   beta_j <- S(rho_j, lambda) / z_j
+/// where rho_j = sum(w_i * x_ij * (y_i - sum_{k!=j} x_ik beta_k)),
+///       z_j = sum(w_i * x_ij^2),
+///       S(a, t) = sign(a) * max(|a| - t, 0).
+pub fn lasso_cd(
+    x: &[f64], // n * p, row-major
+    y: &[f64], // n
+    w: &[f64], // n (weights = 1/se^2)
+    p: usize,  // number of predictors
+    n: usize,
+    lambda: f64,
+    max_iter: usize,
+    tol: f64,
+) -> Result<Vec<f64>, Box<dyn std::error::Error>> {
+    let mut beta = vec![0.0f64; p];
+    // Precompute z_j = sum(w_i * x_ij^2)
+    let mut z = vec![0.0f64; p];
+    for j in 0..p {
+        for i in 0..n {
+            z[j] += w[i] * x[i * p + j] * x[i * p + j];
+        }
+    }
+
+    // Residual r = y - X*beta (initially just y since beta=0)
+    let mut r = y.to_vec();
+
+    for iter in 0..max_iter {
+        let mut max_change = 0.0f64;
+        for j in 0..p {
+            if z[j] <= 1e-14 {
+                continue;
+            }
+            // rho_j = sum(w_i * x_ij * r_i) where r includes current beta except j
+            // Actually: rho_j = sum(w_i * x_ij * (y_i - sum_{k!=j} x_ik beta_k))
+            //                        = sum(w_i * x_ij * r_i) + w_sum_j * beta_j
+            // Simpler: compute partial residual without j
+            let mut rho = 0.0f64;
+            for i in 0..n {
+                let xij = x[i * p + j];
+                // r_i currently = y_i - sum_k x_ik beta_k (includes j)
+                // We need y_i - sum_{k!=j} x_ik beta_k = r_i + x_ij * beta_j
+                rho += w[i] * xij * (r[i] + xij * beta[j]);
+            }
+            // Coordinate update: beta_j = S(rho, n*lambda) / z_j
+            let n_lambda = n as f64 * lambda;
+            let s_val = rho.signum() * (rho.abs() - n_lambda).max(0.0);
+            let new_b2 = s_val / z[j];
+
+            let change = (new_b2 - beta[j]).abs();
+            if change > max_change {
+                max_change = change;
+            }
+            // Update residual
+            let diff = new_b2 - beta[j];
+            for i in 0..n {
+                r[i] -= x[i * p + j] * diff;
+            }
+            beta[j] = new_b2;
+        }
+        if max_change < tol {
+            break;
+        }
+    }
+
+    Ok(beta)
+}
+
+/// Simple 10-fold CV for LASSO lambda selection.
+/// Returns the lambda that minimizes CV error and the corresponding coefficients.
+pub fn lasso_cv(
+    x: &[f64],
+    y: &[f64],
+    w: &[f64],
+    p: usize,
+    n: usize,
+    n_folds: usize,
+    n_lambda: usize,
+    lambda_max: f64,
+) -> Result<(f64, Vec<f64>), Box<dyn std::error::Error>> {
+    // Generate lambda grid from lambda_max down to lambda_max * 1e-4
+    let lambda_min = lambda_max * 1e-4;
+    let log_lambda_max = lambda_max.ln();
+    let log_lambda_min = lambda_min.ln();
+
+    let mut lambdas = Vec::with_capacity(n_lambda);
+    for k in 0..n_lambda {
+        let log_l =
+            log_lambda_max - (log_lambda_max - log_lambda_min) * k as f64 / (n_lambda - 1) as f64;
+        lambdas.push(log_l.exp());
+    }
+
+    // Shuffle indices (deterministic with simple stride)
+    let mut indices: Vec<usize> = (0..n).collect();
+    // Simple deterministic shuffle
+    let mut seed = 12345u64;
+    for i in (1..n).rev() {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let j = (seed >> 33) as usize % (i + 1);
+        indices.swap(i, j);
+    }
+
+    let fold_size = n / n_folds;
+    let mut cv_error = vec![0.0f64; n_lambda];
+
+    for fold in 0..n_folds {
+        let start = fold * fold_size;
+        let end = if fold == n_folds - 1 {
+            n
+        } else {
+            start + fold_size
+        };
+        let test_idx: std::collections::HashSet<usize> =
+            indices[start..end].iter().copied().collect();
+
+        // Train on complement
+        let train_idx: Vec<usize> = (0..n).filter(|i| !test_idx.contains(i)).collect();
+        let n_train = train_idx.len();
+
+        let mut x_train = vec![0.0f64; n_train * p];
+        let mut y_train = vec![0.0f64; n_train];
+        let mut w_train = vec![0.0f64; n_train];
+        for (ti, &orig_i) in train_idx.iter().enumerate() {
+            for j in 0..p {
+                x_train[ti * p + j] = x[orig_i * p + j];
+            }
+            y_train[ti] = y[orig_i];
+            w_train[ti] = w[orig_i];
+        }
+
+        for (li, &lam) in lambdas.iter().enumerate() {
+            let beta = lasso_cd(&x_train, &y_train, &w_train, p, n_train, lam, 1000, 1e-8)?;
+            // CV error on test fold
+            let mut err = 0.0;
+            for &orig_i in &indices[start..end] {
+                let pred: f64 = (0..p).map(|j| x[orig_i * p + j] * beta[j]).sum();
+                err += w[orig_i] * (y[orig_i] - pred).powi(2);
+            }
+            cv_error[li] += err;
+        }
+    }
+
+    // Find minimum
+    let mut min_idx = 0;
+    let mut min_val = f64::INFINITY;
+    for (li, &e) in cv_error.iter().enumerate() {
+        if e < min_val {
+            min_val = e;
+            min_idx = li;
+        }
+    }
+
+    // Refit on full data with best lambda
+    let best_lambda = lambdas[min_idx];
+    let beta = lasso_cd(x, y, w, p, n, best_lambda, 2000, 1e-9)?;
+
+    Ok((best_lambda, beta))
 }
 
 #[cfg(test)]
@@ -651,50 +851,129 @@ mod tests {
         assert!(mvmr_strength(&bx, &sx).is_err());
     }
 
-#[test]
-fn mv_residual_golden() {
-    // seed-42 data from R golden
-    let b1: Vec<f64> = vec![
-        0.4112875341, -0.1694094514, 0.1089385234, 0.1898587815, 0.1212804969,
-        -0.0318373548, 0.4534565992, -0.0283977115, 0.6055271142, -0.0188142297,
-        0.3914608963, 0.6859936178, -0.4166582103, -0.0836366300, -0.0399964009,
-        0.1907851194, -0.0852758764, -0.7969366263, -0.7321400786, 0.3960340037,
-    ];
-    let b2: Vec<f64> = vec![
-        -0.0766596485, -0.4453271085, -0.0429793389, 0.3036686748, 0.4737983653,
-        -0.1076172829, -0.0643173457, -0.4407907713, 0.1150243387, -0.1599987190,
-        0.1138625308, 0.1762093343, 0.2587758805, -0.1522315939, 0.1262387808,
-        -0.4292521698, -0.1961147521, -0.2127268985, -0.6035519125, 0.0090306517,
-    ];
-    let bo: Vec<f64> = vec![
-        0.1987421358, -0.2574948053, 0.1203618360, 0.2181749585, 0.2072677904,
-        -0.0343763249, 0.2413975367, -0.1419444428, 0.1876163545, -0.0431625829,
-        0.2115274752, 0.4051211374, -0.1016051547, -0.0175009518, -0.0184911692,
-        0.0317440404, -0.0846799579, -0.4103610778, -0.5010991846, 0.2367701055,
-    ];
-    let se_out: Vec<f64> = vec![
-        0.0274481201, 0.0147371562, 0.0207708492, 0.0293689564, 0.0332747009,
-        0.0269094052, 0.0170111020, 0.0126994155, 0.0125683619, 0.0191565511,
-        0.0300227954, 0.0100071669, 0.0162570987, 0.0379910238, 0.0377693425,
-        0.0320228290, 0.0199921595, 0.0254518999, 0.0323192394, 0.0285747772,
-    ];
+    #[test]
+    fn mv_residual_golden() {
+        // seed-42 data from R golden
+        let b1: Vec<f64> = vec![
+            0.4112875341,
+            -0.1694094514,
+            0.1089385234,
+            0.1898587815,
+            0.1212804969,
+            -0.0318373548,
+            0.4534565992,
+            -0.0283977115,
+            0.6055271142,
+            -0.0188142297,
+            0.3914608963,
+            0.6859936178,
+            -0.4166582103,
+            -0.0836366300,
+            -0.0399964009,
+            0.1907851194,
+            -0.0852758764,
+            -0.7969366263,
+            -0.7321400786,
+            0.3960340037,
+        ];
+        let b2: Vec<f64> = vec![
+            -0.0766596485,
+            -0.4453271085,
+            -0.0429793389,
+            0.3036686748,
+            0.4737983653,
+            -0.1076172829,
+            -0.0643173457,
+            -0.4407907713,
+            0.1150243387,
+            -0.1599987190,
+            0.1138625308,
+            0.1762093343,
+            0.2587758805,
+            -0.1522315939,
+            0.1262387808,
+            -0.4292521698,
+            -0.1961147521,
+            -0.2127268985,
+            -0.6035519125,
+            0.0090306517,
+        ];
+        let bo: Vec<f64> = vec![
+            0.1987421358,
+            -0.2574948053,
+            0.1203618360,
+            0.2181749585,
+            0.2072677904,
+            -0.0343763249,
+            0.2413975367,
+            -0.1419444428,
+            0.1876163545,
+            -0.0431625829,
+            0.2115274752,
+            0.4051211374,
+            -0.1016051547,
+            -0.0175009518,
+            -0.0184911692,
+            0.0317440404,
+            -0.0846799579,
+            -0.4103610778,
+            -0.5010991846,
+            0.2367701055,
+        ];
+        let se_out: Vec<f64> = vec![
+            0.0274481201,
+            0.0147371562,
+            0.0207708492,
+            0.0293689564,
+            0.0332747009,
+            0.0269094052,
+            0.0170111020,
+            0.0126994155,
+            0.0125683619,
+            0.0191565511,
+            0.0300227954,
+            0.0100071669,
+            0.0162570987,
+            0.0379910238,
+            0.0377693425,
+            0.0320228290,
+            0.0199921595,
+            0.0254518999,
+            0.0323192394,
+            0.0285747772,
+        ];
 
-    // Interleave b1 and b2 as row-major matrix
-    let n = 20;
-    let mut exposure_beta = vec![0.0f64; n * 2];
-    for i in 0..n {
-        exposure_beta[i * 2] = b1[i];
-        exposure_beta[i * 2 + 1] = b2[i];
+        // Interleave b1 and b2 as row-major matrix
+        let n = 20;
+        let mut exposure_beta = vec![0.0f64; n * 2];
+        for i in 0..n {
+            exposure_beta[i * 2] = b1[i];
+            exposure_beta[i * 2 + 1] = b2[i];
+        }
+
+        let result = mv_residual(&exposure_beta, 2, &bo, &se_out, false).unwrap();
+
+        // R golden: exp1 beta=0.4024041105 se=0.0474804532
+        //           exp2 beta=0.2258636490 se=0.0446122067
+        assert!(
+            (result[0].0 - 0.4024041105).abs() < 1e-8,
+            "exp1 beta: {} vs 0.4024041105",
+            result[0].0
+        );
+        assert!(
+            (result[0].1 - 0.0474804532).abs() < 1e-8,
+            "exp1 se: {} vs 0.0474804532",
+            result[0].1
+        );
+        assert!(
+            (result[1].0 - 0.2258636490).abs() < 1e-8,
+            "exp2 beta: {} vs 0.2258636490",
+            result[1].0
+        );
+        assert!(
+            (result[1].1 - 0.0446122067).abs() < 1e-8,
+            "exp2 se: {} vs 0.0446122067",
+            result[1].1
+        );
     }
-
-    let result = mv_residual(&exposure_beta, 2, &bo, &se_out, false).unwrap();
-
-    // R golden: exp1 beta=0.4024041105 se=0.0474804532
-    //           exp2 beta=0.2258636490 se=0.0446122067
-    assert!((result[0].0 - 0.4024041105).abs() < 1e-8, "exp1 beta: {} vs 0.4024041105", result[0].0);
-    assert!((result[0].1 - 0.0474804532).abs() < 1e-8, "exp1 se: {} vs 0.0474804532", result[0].1);
-    assert!((result[1].0 - 0.2258636490).abs() < 1e-8, "exp2 beta: {} vs 0.2258636490", result[1].0);
-    assert!((result[1].1 - 0.0446122067).abs() < 1e-8, "exp2 se: {} vs 0.0446122067", result[1].1);
-}
-
 }
