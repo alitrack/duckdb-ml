@@ -388,6 +388,200 @@ fn ols_with_intercept(x: &[f64], y: &[f64]) -> Option<(f64, f64, f64)> {
     Some((a, b, se_b))
 }
 
+
+/// Piecewise linear MR (nlmr::piecewise_mr port).
+///
+/// Instead of fractional polynomial basis functions, uses piecewise linear
+/// basis: for knot at quantile q_k, the basis is max(0, x - k_k).
+/// The model is: beta(x) = b0 + sum_k b_k * max(0, x - k_k)
+/// where knots are at quantiles of x.
+///
+/// # Arguments
+/// * `y` — outcome
+/// * `x` — exposure (must be > 0)
+/// * `g` — instrument
+/// * `q` — number of quantile bins for LACE estimation
+/// * `n_knots` — number of piecewise linear knots
+pub fn piecewise_mr(
+    y: &[f64],
+    x: &[f64],
+    g: &[f64],
+    q: usize,
+    n_knots: usize,
+) -> Result<FracPolyResult, String> {
+    let n = y.len();
+    if n != x.len() || n != g.len() {
+        return Err("piecewise_mr: y, x, g must have equal length".into());
+    }
+    if n < q * 3 {
+        return Err(format!("piecewise_mr: need at least {} obs", q * 3));
+    }
+
+    // Step 1: iv_free residuals
+    let (xi, xs, _) = ols_with_intercept(g, x).ok_or("piecewise: iv_free failed")?;
+    let x0: Vec<f64> = x.iter().zip(g.iter()).map(|(&xi, &gi)| xi - xi - xs * gi).collect();
+
+    // Step 2: Quantile bins on x0
+    let mut sorted_x0 = x0.clone();
+    sorted_x0.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let qbounds: Vec<f64> = (1..q)
+        .map(|i| {
+            let pos = i as f64 / q as f64 * (n - 1) as f64;
+            let lo = pos.floor() as usize;
+            let hi = pos.ceil() as usize;
+            if lo == hi { sorted_x0[lo] } else {
+                sorted_x0[lo] * (1.0 - (pos - lo as f64)) + sorted_x0[hi] * (pos - lo as f64)
+            }
+        })
+        .collect();
+
+    let mut bins: Vec<Vec<usize>> = vec![Vec::new(); q];
+    for (i, &val) in x0.iter().enumerate() {
+        let bin = qbounds.partition_point(|&b| val > b);
+        bins[bin.min(q - 1)].push(i);
+    }
+
+    // Step 3: LACE per bin
+    let mut lace_coef = Vec::with_capacity(q);
+    let mut lace_se = Vec::with_capacity(q);
+    let mut x_means = Vec::with_capacity(q);
+
+    for bi in 0..q {
+        let idxs = &bins[bi];
+        if idxs.len() < 3 {
+            return Err(format!("piecewise_mr: bin {} too small", bi));
+        }
+        let y_b: Vec<f64> = idxs.iter().map(|&i| y[i]).collect();
+        let g_b: Vec<f64> = idxs.iter().map(|&i| g[i]).collect();
+        let x_b: Vec<f64> = idxs.iter().map(|&i| x[i]).collect();
+
+        let (_, cy, sy) = ols_simple(&g_b, &y_b).ok_or(format!("bin {}: y~g fail", bi))?;
+        let (_, cx, _) = ols_simple(&g_b, &x_b).ok_or(format!("bin {}: x~g fail", bi))?;
+        lace_coef.push(cy);
+        lace_se.push(sy);
+        x_means.push(x_b.iter().sum::<f64>() / x_b.len() as f64);
+    }
+
+    let weights: Vec<f64> = lace_se.iter().map(|s| 1.0 / (s * s)).collect();
+
+    // Step 4: Fit piecewise linear model using ridge-regularized least squares
+    // beta(x) = b0 + sum_k b_k * max(0, x - k_k)
+    // Knots at quantiles of x_means
+    let mut knot_vals = x_means.clone();
+    knot_vals.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let step = (knot_vals.len() as f64 / (n_knots + 1) as f64).max(1.0);
+    let knots: Vec<f64> = (1..=n_knots)
+        .map(|k| knot_vals[((k as f64 * step) as usize).min(knot_vals.len() - 1)])
+        .collect();
+
+    // Build design matrix: [1, max(0,x-k1), max(0,x-k2), ...]
+    let p = n_knots + 1; // intercept + n_knots basis functions
+    let mut design = vec![vec![0.0f64; p]; q];
+    for i in 0..q {
+        design[i][0] = 1.0; // intercept
+        for j in 0..n_knots {
+            design[i][j + 1] = (x_means[i] - knots[j]).max(0.0);
+        }
+    }
+
+    // Solve via WLS (normal equations with weights)
+   // (X'WX) beta = X'Wy
+    let mut xtwx = vec![vec![0.0f64; p]; p];
+    let mut xtwy = vec![0.0f64; p];
+    for i in 0..q {
+        for j in 0..p {
+            xtwy[j] += weights[i] * design[i][j] * lace_coef[i];
+            for k in 0..p {
+                xtwx[j][k] += weights[i] * design[i][j] * design[i][k];
+            }
+        }
+    }
+
+    // Add small ridge for stability
+    for j in 0..p {
+        xtwx[j][j] += 1e-8;
+    }
+
+    let beta_coeffs = solve_spd(&xtwx, &xtwy)?;
+    let beta0 = beta_coeffs[0];
+    let beta_se = 1.0 / xtwx[0][0].sqrt(); // approximate SE for intercept
+
+    // Compute fitted values for heterogeneity
+    let mut ssr = 0.0;
+    for i in 0..q {
+        let pred: f64 = (0..p).map(|j| design[i][j] * beta_coeffs[j]).sum();
+        ssr += weights[i] * (lace_coef[i] - pred).powi(2);
+    }
+    let q_het = ssr;
+    let df_het = q.saturating_sub(p);
+    let p_het = chi2_sf(q_het, df_het);
+
+    let p_value = 2.0 * (1.0 - normal_cdf((beta0 / beta_se).abs()));
+
+    Ok(FracPolyResult {
+        best_power_idx: 0,
+        best_power: 1.0, // piecewise linear = power 1 reference
+        beta: beta0,
+        se: beta_se,
+        ci_lower: beta0 - 1.96 * beta_se,
+        ci_upper: beta0 + 1.96 * beta_se,
+        p_value,
+        lace_effects: lace_coef,
+        lace_se,
+        x_means,
+        xcoef: vec![0.0; q], // not used in piecewise
+        xcoef_se: vec![0.0; q],
+        loglik: -0.5 * ssr,
+        p_heterogeneity: p_het,
+        q,
+    })
+}
+
+/// Solve a small SPD system Ax = b via Cholesky decomposition.
+fn solve_spd(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, String> {
+    let n = a.len();
+    let mut cholesky = vec![vec![0.0f64; n]; n];
+
+    for i in 0..n {
+        for j in 0..=i {
+            let mut sum = a[i][j];
+            for k in 0..j {
+                sum -= cholesky[i][k] * cholesky[j][k];
+            }
+            if i == j {
+                if sum <= 0.0 {
+                    return Err("solve_spd: matrix not positive definite".into());
+                }
+                cholesky[i][j] = sum.sqrt();
+            } else {
+                cholesky[i][j] = sum / cholesky[j][j];
+            }
+        }
+    }
+
+    // Forward substitution: L*y = b
+    let mut y = vec![0.0f64; n];
+    for i in 0..n {
+        let mut sum = b[i];
+        for k in 0..i {
+            sum -= cholesky[i][k] * y[k];
+        }
+        y[i] = sum / cholesky[i][i];
+    }
+
+    // Back substitution: L'*x = y
+    let mut x = vec![0.0f64; n];
+    for i in (0..n).rev() {
+        let mut sum = y[i];
+        for k in (i + 1)..n {
+            sum -= cholesky[k][i] * x[k];
+        }
+        x[i] = sum / cholesky[i][i];
+    }
+
+    Ok(x)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,5 +644,37 @@ mod tests {
         let x5: Vec<f64> = (0..20).map(|i| (i as f64) * 0.1).collect(); // x <= 1
         let g5: Vec<f64> = (0..20).map(|i| i as f64 * 0.05).collect();
         assert!(fracpoly_mr(&y5, &x5, &g5, 3, 1).is_err(), "x must be > 1");
+    }
+
+    #[test]
+    fn piecewise_mr_runs() {
+        let n = 200;
+        let mut g = vec![0.0f64; n];
+        let mut x = vec![0.0f64; n];
+        let mut y = vec![0.0f64; n];
+
+        let mut seed = 42u64;
+        let mut uniforms = Vec::with_capacity(n * 3);
+        for _ in 0..(n * 3) {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let u = ((seed >> 33) as f64 + 1.0) / (1u64 << 32) as f64;
+            uniforms.push(u.clamp(1e-10, 1.0 - 1e-10));
+        }
+        let mut ui = 0;
+        for i in 0..n {
+            let u1 = uniforms[ui]; ui += 1;
+            let u2 = uniforms[ui]; ui += 1;
+            let r = (-2.0 * u1.ln()).sqrt();
+            let theta = 2.0 * std::f64::consts::PI * u2;
+            g[i] = r * theta.cos();
+            let noise = r * theta.sin();
+            x[i] = (0.5 + 0.3 * g[i] + 0.5 * noise).abs() + 1.5;
+            y[i] = 1.0 + 0.8 * x[i] + 0.2 * x[i] * x[i] + 0.3 * noise;
+        }
+
+        let result = piecewise_mr(&y, &x, &g, 5, 3).unwrap();
+        assert!(result.beta.is_finite());
+        assert!(result.se > 0.0);
+        assert_eq!(result.lace_effects.len(), 5);
     }
 }
