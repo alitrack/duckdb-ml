@@ -418,8 +418,10 @@ pub fn piecewise_mr(
     }
 
     // Step 1: iv_free residuals
-    let (xi, xs, _) = ols_with_intercept(g, x).ok_or("piecewise: iv_free failed")?;
-    let x0: Vec<f64> = x.iter().zip(g.iter()).map(|(&xi, &gi)| xi - xi - xs * gi).collect();
+    let (intercept, slope, _) = ols_with_intercept(g, x).ok_or("piecewise: iv_free failed")?;
+    let x0: Vec<f64> = x.iter().zip(g.iter())
+        .map(|(&exposure, &instrument)| exposure - intercept - slope * instrument)
+        .collect();
 
     // Step 2: Quantile bins on x0
     let mut sorted_x0 = x0.clone();
@@ -644,6 +646,27 @@ mod tests {
         let x5: Vec<f64> = (0..20).map(|i| (i as f64) * 0.1).collect(); // x <= 1
         let g5: Vec<f64> = (0..20).map(|i| i as f64 * 0.05).collect();
         assert!(fracpoly_mr(&y5, &x5, &g5, 3, 1).is_err(), "x must be > 1");
+    }
+
+    #[test]
+    fn piecewise_bins_use_exposure_residuals() {
+        // Each residual level contains every instrument value. Correct residual
+        // bins retain instrument variation; sorting only -slope*g does not.
+        let mut x = Vec::new();
+        let mut g = Vec::new();
+        let mut y = Vec::new();
+        for level in 0..20 {
+            for instrument in [-1.0, 0.0, 1.0] {
+                let exposure = 10.0 + 2.0 * instrument + 0.2 * level as f64;
+                g.push(instrument);
+                x.push(exposure);
+                y.push(1.0 + 0.8 * exposure + 0.02 * level as f64 * instrument);
+            }
+        }
+        let result = piecewise_mr(&y, &x, &g, 5, 3).unwrap();
+        for (actual, expected) in result.x_means.iter().zip([10.3, 11.1, 11.9, 12.7, 13.5]) {
+            assert!((actual - expected).abs() < 1e-10, "{actual} != {expected}");
+        }
     }
 
     #[test]

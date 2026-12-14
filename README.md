@@ -142,7 +142,18 @@ SELECT ml_predict_batch_value('m', '[[-0.5,-0.5],[0.8,0.9]]');
 ```
 
 Hyperparameters: `c` (misclassification penalty, default 1.0),
-`gamma` (Gaussian kernel radius, default 1.0), `kernel` (0/1, default RBF).
+`gamma` (RBF distance multiplier, default 1.0), `kernel` (0/1/2, default RBF).
+For RBF, the public kernel is `exp(-gamma * squared_distance)`, matching
+scikit-learn's explicit numeric `gamma`. The default remains numeric 1.0;
+scikit-learn's string modes `scale` and `auto` are not supported here.
+
+**RBF parameter migration:** earlier versions passed `gamma` directly as linfa's
+kernel denominator, computing `exp(-squared_distance / gamma)`. To reproduce an
+old training configuration, use `gamma_new = 1 / gamma_old`. Previously saved
+model blobs retain their original kernel and predictions; no blob migration is
+needed. This correction does not claim full sklearn API compatibility:
+classification remains binary with 0/1 labels, and the polynomial kernel remains
+`(dot(x, y) + coef0)^degree` (its `gamma` is not applied).
 The trained model embeds support vectors + dual coefficients via bincode
 (serde); prediction reuses linfa's own decision path. Model blob includes the
 feature count, so `ml_predict_batch_value` validates dimensions.
