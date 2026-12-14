@@ -57,11 +57,13 @@ pub fn train(
     if n_features == 0 {
         return Err("zero features".into());
     }
-    if c <= 0.0 {
-        return Err("c must be > 0".into());
+    if !c.is_finite() || c <= 0.0 {
+        return Err("c must be finite and > 0".into());
     }
-    if kernel == KERNEL_GAUSSIAN && gamma <= 0.0 {
-        return Err("gamma must be > 0".into());
+    if kernel == KERNEL_GAUSSIAN
+        && (!gamma.is_finite() || gamma <= 0.0 || !gamma.recip().is_finite())
+    {
+        return Err("gamma must be finite and > 0, with a finite reciprocal".into());
     }
     if kernel == KERNEL_POLYNOMIAL && degree < 1.0 {
         return Err("degree must be >= 1".into());
@@ -96,7 +98,9 @@ pub fn train(
         match kernel {
             KERNEL_LINEAR => p.linear_kernel(),
             KERNEL_POLYNOMIAL => p.polynomial_kernel(coef0, degree),
-            _ => p.gaussian_kernel(gamma),
+            // Public gamma follows sklearn: exp(-gamma * squared_distance).
+            // linfa's Gaussian parameter is the denominator, not gamma.
+            _ => p.gaussian_kernel(gamma.recip()),
         }
     }
     .fit(&dataset)
@@ -192,6 +196,83 @@ mod tests {
         let blob = deserialize(&t.blob).unwrap();
         assert!(predict_one(&blob.svm, &[0.0, 0.0]) > 0.5);
         assert!(predict_one(&blob.svm, &[1.5, 0.0]) < 0.5);
+    }
+
+    #[test]
+    fn rbf_gamma_matches_sklearn_kernel_definition() {
+        // Non-unit gamma is essential: gamma=1 conceals the reciprocal bug.
+        let (x, y) = separable_data();
+        let records =
+            Array2::from_shape_vec((x.len(), x[0].len()), x.iter().flatten().copied().collect())
+                .unwrap();
+        let dataset = Dataset::new(
+            records,
+            ndarray::Array1::from(y.iter().map(|v| *v == 1.0).collect::<Vec<_>>()),
+        );
+        for gamma in [0.2, 2.0, 5.0] {
+            let trained = train(&x, &y, 1.0, KERNEL_GAUSSIAN, gamma, 3.0, 0.0).unwrap();
+            let actual = deserialize(&trained.blob).unwrap();
+            // linfa computes exp(-d²/eps); eps=1/gamma gives sklearn's kernel.
+            let expected = Svm::<f64, bool>::params()
+                .pos_neg_weights(1.0, 1.0)
+                .gaussian_kernel(1.0 / gamma)
+                .fit(&dataset)
+                .unwrap();
+            assert_eq!(actual.svm, expected, "gamma={gamma}");
+        }
+    }
+
+    #[test]
+    fn legacy_rbf_blob_keeps_its_prediction_semantics() {
+        // Build a pre-fix blob through the old direct-width linfa call.
+        let (x, y) = separable_data();
+        let records =
+            Array2::from_shape_vec((x.len(), x[0].len()), x.iter().flatten().copied().collect())
+                .unwrap();
+        let dataset = Dataset::new(
+            records,
+            ndarray::Array1::from(y.iter().map(|v| *v == 1.0).collect::<Vec<_>>()),
+        );
+        let old_svm = Svm::<f64, bool>::params()
+            .pos_neg_weights(1.0, 1.0)
+            .gaussian_kernel(2.0)
+            .fit(&dataset)
+            .unwrap();
+        let legacy = SvmBlob {
+            n_features: 2,
+            kernel: KERNEL_GAUSSIAN,
+            svm: old_svm,
+        };
+        let bytes = bincode::serde::encode_to_vec(&legacy, bincode::config::standard()).unwrap();
+        let restored = crate::model::svm::SvmModel::deserialize(&bytes).unwrap();
+        let again =
+            crate::model::svm::SvmModel::deserialize(&restored.serialize().unwrap()).unwrap();
+        for point in [[-0.9, -0.8], [0.0, 0.0], [0.2, -0.1], [0.9, 1.0]] {
+            let expected = predict_one(&legacy.svm, &point);
+            assert_eq!(restored.predict(&point).unwrap(), expected);
+            assert_eq!(again.predict(&point).unwrap(), expected);
+        }
+        // Old gamma=2 now migrates to gamma=0.5 without changing the fitted SVM.
+        let migrated = train(&x, &y, 1.0, KERNEL_GAUSSIAN, 0.5, 3.0, 0.0).unwrap();
+        assert_eq!(deserialize(&migrated.blob).unwrap().svm, legacy.svm);
+    }
+
+    #[test]
+    fn rejects_nonfinite_rbf_parameters() {
+        let (x, y) = separable_data();
+        for gamma in [
+            0.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::from_bits(1),
+        ] {
+            assert!(train(&x, &y, 1.0, KERNEL_GAUSSIAN, gamma, 3.0, 0.0).is_err());
+        }
+        for c in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(train(&x, &y, c, KERNEL_GAUSSIAN, 1.0, 3.0, 0.0).is_err());
+        }
     }
 
     #[test]
