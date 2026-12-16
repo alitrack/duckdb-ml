@@ -79,7 +79,7 @@ SELECT ml_metrics('[1.0,2.0,3.0]', '[0.9,2.2,3.1]', 'regression');
 -- Auto task detection (actuals ∈ {0,1} → binary, else regression)
 SELECT ml_metrics('[1,0,1]', '[1,1,0]');
 
--- K-fold cross validation over any ml_train_model algorithm
+-- K-fold holdout validation for supported supervised regressors
 SELECT ml_cross_validate('linear_regression',
     '[[0.0],[1.0],[2.0],[3.0],[4.0],[5.0]]',
     '[1.0,3.0,5.0,7.0,9.0,11.0]',
@@ -90,7 +90,30 @@ SELECT ml_cross_validate('linear_regression',
 - `ml_metrics`: binary accepts labels **or probabilities** (threshold 0.5 for
   the confusion matrix; ROC AUC uses the raw scores with tie handling).
 - `ml_cross_validate`: deterministic sequential folds (fold f = indices with
-  `i % k == f`); returns per-fold and mean `mse`/`r2`.
+  `i % k == f`). Each model fits only the training rows, then predicts the held-out
+  rows. Per-fold and mean `mse`/`r2` therefore describe held-out predictions.
+  The mean is an unweighted mean of the folds where that metric is defined;
+  `r2` is `null` for fewer than two validation rows or a constant validation
+  target, and `mean_r2` is `null` when no fold has a defined R².
+  Supported algorithms: `linear_regression`, `ridge_regression`, `elastic_net`,
+  `robust`, `lasso_regression`, `polynomial_regression`, `decision_tree`,
+  `random_forest`, `knn_regressor`, `mlp_regressor`, `svr`, and
+  `xgboost_regression`. Classification, clustering, survival, dimensionality
+  reduction, and forecasting require task-specific validation and are rejected.
+  The optional folds argument is an integer string, defaults to `5` when NULL,
+  and is read separately for each input row. Invalid values fail explicitly.
+  Training or prediction failures identify the fold; failed folds are not skipped.
+  Temporary CV models do not enter the global model registry.
+
+For a holdout-sensitive regression example, alternating targets below produce
+`mse = 400` in both folds and `mean_mse = 400` (each training fold has a constant
+but different target from its validation fold):
+
+```sql
+SELECT ml_cross_validate('linear_regression',
+    '[[0],[1],[2],[3],[4],[5],[6],[7]]',
+    '[0,20,0,20,0,20,0,20]', '{}', '2');
+```
 
 > **Note on descriptive statistics** — duckdb-ml deliberately focuses on ML
 > algorithms only. For descriptive statistics, hypothesis tests (t / χ² / F)
@@ -335,7 +358,7 @@ SELECT * FROM ml_list_models;
 - **Experiment Tracking** — DuckDB-native tables (`duckdb_ml.experiments`, `runs`, `metrics`, `params`)
 - **Embeddings** — `ml_embed` (ONNX encoder → f32 LE BLOB, per-row, UPDATE-friendly) + `ml_similarity_value` (full-scan cosine Top-K with threshold, k cap 10000, skip/warning stats, cancellation flag)
 - **Association Rules** — `ml_assoc_rules` (Apriori, market basket): support/confidence/lift, min_support + min_confidence filters, itemset-size cap, candidate/rule blowup guards, cancellation flag
-- **Model Metrics & Validation** — `ml_metrics` (confusion matrix / PR / F1 / ROC AUC / MSE / MAE / R² with auto task detection) + `ml_cross_validate` (k-fold over any algorithm, deterministic folds)
+- **Model Metrics & Validation** — `ml_metrics` (confusion matrix / PR / F1 / ROC AUC / MSE / MAE / R² with auto task detection) + `ml_cross_validate` (holdout MSE/R² for supported supervised regressors, deterministic folds)
 
 ## Association Rules (Apriori)
 
