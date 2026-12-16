@@ -37,6 +37,15 @@ onnx = ["dep:ort", "dep:tokenizers"]
 name = "ml"
 crate-type = ["cdylib", "rlib"]
 
+# Wasm (emscripten side-module) build: extension-ci-tools' rust.Makefile builds
+# wasm platforms via `cargo build --target wasm32-unknown-emscripten --example ml`
+# and expects a staticlib — crate-type cannot be selected per target, so the
+# example remaps the lib crate (src/wasm_lib.rs). Mirrors duckdb-tantivy.
+[[example]]
+name = "ml"
+path = "src/wasm_lib.rs"
+crate-type = ["staticlib"]
+
 [profile.release]
 opt-level = 3
 lto = true
