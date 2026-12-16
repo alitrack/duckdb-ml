@@ -392,7 +392,9 @@ pub fn km_train_and_register(
 }
 
 /// Deserialize a blob into an MlModel and return as Arc
-fn register_from_blob(
+/// Restore a fitted model without registering it or caching training data.
+/// Shared with cross-validation, whose fold models must stay local.
+pub(crate) fn register_from_blob(
     algorithm: Algorithm,
     _n_features: usize,
     n_samples: usize,
