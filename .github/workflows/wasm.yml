@@ -16,6 +16,7 @@ name: Wasm build
 on:
   push:
     branches: ['**']
+    tags: ['v*']
     paths:
       - 'src/**'
       - 'Cargo.toml'
