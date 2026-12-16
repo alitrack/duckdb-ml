@@ -18,7 +18,10 @@ mod api;
 use duckdb::{duckdb_entrypoint_c_api, Connection, Result};
 use std::error::Error;
 
-#[duckdb_entrypoint_c_api(ext_name = "ml")]
+// DuckDB v1.5.4 exposes stable extension C API v1.2.0. The engine release
+// used for artifact routing is not the API version requested at initialization.
+#[cfg_attr(target_arch = "wasm32", duckdb_entrypoint_c_api(ext_name = "ml", min_duckdb_version = "v1.2.0"))]
+#[cfg_attr(not(target_arch = "wasm32"), duckdb_entrypoint_c_api(ext_name = "ml"))]
 pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     log::info!("duckdb_ml v{} initializing", env!("CARGO_PKG_VERSION"));
 
