@@ -1,0 +1,100 @@
+{
+  "status": "passed",
+  "results": [
+    {
+      "name": "kernel",
+      "rows": [
+        {
+          "version": "v1.5.4"
+        }
+      ],
+      "ms": 16.600000023841858
+    },
+    {
+      "name": "load",
+      "passed": true
+    },
+    {
+      "name": "linear training",
+      "rows": [
+        {
+          "model_name": "linear",
+          "algorithm": "linear_regression",
+          "r_squared": 1,
+          "mse": 0,
+          "n_samples": 4,
+          "n_features": 1
+        }
+      ],
+      "ms": 22.399999976158142
+    },
+    {
+      "name": "linear held-out prediction",
+      "rows": [
+        {
+          "prediction": 25
+        }
+      ],
+      "ms": 2.3000000715255737
+    },
+    {
+      "name": "forest training",
+      "rows": [
+        {
+          "model_name": "forest",
+          "algorithm": "random_forest",
+          "r_squared": null,
+          "mse": null,
+          "n_samples": 6,
+          "n_features": 1
+        }
+      ],
+      "ms": 2.799999952316284
+    },
+    {
+      "name": "forest prediction",
+      "rows": [
+        {
+          "prediction": 30
+        }
+      ],
+      "ms": 1.100000023841858
+    },
+    {
+      "name": "kmeans training",
+      "rows": [
+        {
+          "model_name": "clusters",
+          "algorithm": "kmeans",
+          "r_squared": null,
+          "mse": null,
+          "n_samples": 4,
+          "n_features": 2
+        }
+      ],
+      "ms": 1.899999976158142
+    },
+    {
+      "name": "cosine retrieval",
+      "rows": [
+        {
+          "result": "{\"cancelled\":false,\"results\":[{\"row_id\":1,\"score\":1.0}],\"scanned\":3,\"skipped_bad_len\":0,\"skipped_dim\":0,\"skipped_null\":0}"
+        }
+      ],
+      "ms": 5.299999952316284
+    },
+    {
+      "name": "missing model rejected",
+      "passed": true
+    },
+    {
+      "name": "engine survives rejected query",
+      "rows": [
+        {
+          "answer": 42
+        }
+      ],
+      "ms": 0.8000000715255737
+    }
+  ]
+}

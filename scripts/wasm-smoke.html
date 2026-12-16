@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>duckdb-ml WASM acceptance</title>
+<pre id="out">Running…</pre>
+<script type="module">
+// Serve this page beside duckdb-bundled.mjs, node_modules and ext/.
+// Use an EH kernel; MVP build success alone is not runtime support.
+const output = document.querySelector('#out');
+const results = [];
+window.acceptance = {status: 'running', results};
+const log = () => output.textContent = JSON.stringify(window.acceptance, null, 2);
+let db;
+try {
+  const duckdb = await import('./duckdb-bundled.mjs');
+  const root = `${location.origin}/node_modules/@duckdb/duckdb-wasm/dist/`;
+  db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), new Worker(root + 'duckdb-browser-eh.worker.js'));
+  await db.instantiate(root + 'duckdb-eh.wasm');
+  await db.open({path: ':memory:', allowUnsignedExtensions: true});
+  const conn = await db.connect();
+  const query = async sql => (await conn.query(sql)).toArray().map(row => row.toJSON());
+  const check = async (name, sql, accept) => {
+    const start = performance.now();
+    const rows = await query(sql);
+    if (!accept(rows)) throw new Error(name + ': unexpected result ' + JSON.stringify(rows));
+    results.push({name, rows, ms: performance.now() - start}); log();
+  };
+  await check('kernel', 'SELECT version() AS version', r => r[0].version === 'v1.5.4');
+  await query(`SET custom_extension_repository='${location.origin}/ext'`);
+  await query('FORCE INSTALL ml');
+  await query('LOAD ml');
+  results.push({name: 'load', passed: true}); log();
+  await check('linear training', `SELECT * FROM ml_train('linear','linear_regression','[10,20,30,40]','[[1],[2],[3],[4]]','{}')`, r => r[0].n_samples === 4 && r[0].r_squared > 0.999999);
+  await check('linear held-out prediction', `SELECT * FROM ml_predict('linear','[2.5]')`, r => Math.abs(r[0].prediction - 25) < 1e-8);
+  await check('forest training', `SELECT * FROM ml_train('forest','random_forest','[10,20,30,40,50,60]','[[1],[2],[3],[4],[5],[6]]','{"n_estimators":5,"max_depth":3}')`, r => r[0].n_samples === 6);
+  await check('forest prediction', `SELECT * FROM ml_predict('forest','[3.5]')`, r => Number.isFinite(r[0].prediction) && r[0].prediction >= 10 && r[0].prediction <= 60);
+  await check('kmeans training', `SELECT * FROM ml_train('clusters','kmeans','[0,0,0,0]','[[1,1],[1.2,1.1],[9,9],[9.1,9.2]]','{"k":2}')`, r => r[0].n_samples === 4);
+  await check('cosine retrieval', `SELECT ml_similarity_value('[1,0]', '[[1,[1,0]],[2,[0,1]],[3,[-1,0]]]', 1::UBIGINT, 0.5::DOUBLE) AS result`, r => { const v = JSON.parse(r[0].result); return v.results.length === 1 && v.results[0].row_id === 1 && v.results[0].score === 1; });
+  let rejected = false;
+  try { await query(`SELECT * FROM ml_predict('missing-model','[1]')`); }
+  catch (e) { if (!String(e).includes('not loaded')) throw e; rejected = true; }
+  if (!rejected) throw new Error('missing model was silently accepted');
+  results.push({name: 'missing model rejected', passed: true});
+  await check('engine survives rejected query', 'SELECT 42 AS answer', r => r[0].answer === 42);
+  await conn.close();
+  window.acceptance.status = 'passed';
+} catch (e) {
+  window.acceptance.status = 'failed';
+  window.acceptance.error = String(e.stack || e);
+} finally {
+  log();
+  if (db) await db.terminate();
+}
+</script>
