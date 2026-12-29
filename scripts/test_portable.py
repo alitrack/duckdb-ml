@@ -17,7 +17,11 @@ algorithms = re.findall(r'Algorithm::\w+ => write!\(f, "(\w+)"\)', source)
 external = {'onnx', 'xgboost_classifier', 'xgboost_regressor'}
 portable = {'linear_regression', 'ridge_regression', 'lasso_regression', 'elastic_net',
             'robust', 'polynomial_regression', 'logistic_regression', 'pca'}
-if len(set(algorithms)) != 34 or len(algorithms) != 34:
+trees = {'decision_tree', 'tree_classifier', 'random_forest', 'rf_classifier',
+         'xgboost_regression', 'xgboost_binary'}
+binary_trees = {'tree_classifier', 'rf_classifier', 'xgboost_binary'}
+portable.update(trees)
+if len(set(algorithms)) != 35 or len(algorithms) != 35:
     raise ValueError('Update the algorithm audit')
 
 
@@ -67,6 +71,13 @@ with tempfile.TemporaryDirectory() as tmp:
         old = json.loads(run(sql + "CREATE OR REPLACE TABLE models AS SELECT ml_export_model('m') payload;"
                              + f"SELECT {fn}('m','{batch}');", db))
         new = json.loads(run(f"SELECT ml_predict_saved(payload,'{batch}') FROM models;", db, readonly=True))
+        if name in trees:
+            key = 'positive_probability' if name == 'xgboost_binary' else 'predictions'
+            if old != new[key]:
+                raise ValueError((name, old, new))
+            run(sql + "SELECT ml_coefficients('m');", reject='regression model required')
+            print(name, 'native replay')
+            continue
         if old != (new if isinstance(old, dict) else new['predictions']):
             raise ValueError((name, old, new))
         if name != 'pca':
@@ -106,7 +117,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for name in sorted(portable):
         for scale in (False, True):
             target = [] if name == 'pca' else [0]*6+[1]*6
-            if name == 'logistic_regression':
+            if name in binary_trees | {'logistic_regression'}:
                 target = ['无']*6 + ['有']*6
             params = {'lambda': 1} if name == 'ridge_regression' else {}
             data = dict(columns=columns, rows=rows, target=target, params=params, standardize=scale)
@@ -169,7 +180,7 @@ with tempfile.TemporaryDirectory() as tmp:
         reference = literal(dict(columns=numeric, rows=[encode(x, g) for g, x in query]))
         for name in sorted(portable):
             target = [] if name == 'pca' else [0]*6 + [1]*6
-            if name == 'logistic_regression':
+            if name in binary_trees | {'logistic_regression'}:
                 target = ['否']*6 + ['是']*6
             params = {'lambda': 1} if name in ('ridge_regression', 'polynomial_regression') else {}
             options = dict(standardize=True, params=params, target=target)
@@ -181,6 +192,11 @@ with tempfile.TemporaryDirectory() as tmp:
             run(f"CREATE OR REPLACE TABLE fitted AS SELECT ml_train_mixed('{name}',"
                 f"{literal(data)}) m; SELECT count(*) FROM fitted;", db)
             actual = run(f"SELECT ml_predict_mixed(m,{batch}) FROM fitted;", db, readonly=True)
+            # Forests bootstrap independently. Replay the very same fitted inner artifact.
+            if name in ('random_forest', 'rf_classifier'):
+                inner = json.loads(run('SELECT m FROM fitted;', db, readonly=True))['inner']
+                inner['columns'] = numeric
+                expected = run(f"SELECT ml_predict_named({literal(inner)},{reference});")
             if json.loads(actual) != json.loads(expected):
                 raise ValueError((name, method, actual, expected))
             print(name, 'mixed', method, category)
@@ -497,3 +513,50 @@ with tempfile.TemporaryDirectory() as tmp:
     if actual != binary_eval([0,1,1,0],saved['positive_probability']):
         raise ValueError('saved model evaluation mismatch')
 print('Binary evaluation, ties, invalid inputs and held-out scoring passed')
+# Held-out predictions on a persisted, labelled tree, including an impure leaf.
+with tempfile.TemporaryDirectory() as tmp:
+    db = Path(tmp) / 'trees.db'
+    data = dict(columns=['x'], rows=[[0]]*4 + [[2]]*4, target=list('aaababbb'))
+    batch = literal(dict(columns=['x'], rows=[[-1], [1], [1.5], [3]]))
+    mixed_data = literal(dict(data, categorical=[], numeric_fill="mean", category_fill="mode"))
+    for name in sorted(binary_trees):
+        run(f"CREATE OR REPLACE TABLE fitted AS SELECT ml_train_mixed('{name}',{mixed_data}) m;"
+            "SELECT count(*) FROM fitted;", db)
+        native = None
+        if name != 'rf_classifier':
+            live = run(f"SELECT ml_train_model('m','{name}','[0,0,0,1,0,1,1,1]',"
+                       "'[[0],[0],[0],[0],[2],[2],[2],[2]]','{}');"
+                       "SELECT ml_predict_batch_value('m','[[-1],[1],[1.5],[3]]');")
+            native = json.loads(live)
+        query = f"SELECT ml_predict_mixed(m,{batch}) scored FROM fitted"
+        saved = json.loads(run(query, db, readonly=True))
+        prob = saved['positive_probability']
+        if name == 'xgboost_binary' and (native != prob or prob[1] != prob[2] or prob[0] >= prob[1]):
+            raise ValueError((native, saved))
+        if name == 'tree_classifier' and native != [0,0,1,1]:
+            raise ValueError(native)
+        if saved['classes'] != ['a','b'] or len(prob) != 4:
+            raise ValueError(saved)
+        if name == 'tree_classifier' and (prob != [.25,.25,.75,.75] or saved['predictions'] != list('aabb')):
+            raise ValueError(saved)
+        actual = json.loads(run("SELECT ml_binary_eval(json_object('target',[0,0,1,1],"
+                                f"'positive_probability', scored->'positive_probability')) FROM ({query});",
+                                db, readonly=True))
+        auc = sum((a>b) + .5*(a==b) for a in prob[2:] for b in prob[:2])/4
+        if actual['roc_auc'] != auc:
+            raise ValueError((name, actual, auc))
+        print(name, 'held-out', prob, 'AUC', auc)
+
+artifact = json.loads(run(train('decision_tree') + "SELECT ml_export_model('m');"))
+ensemble = artifact['model']['ensemble']
+ensemble['trees'][0]['Split']['feature_index'] = 2
+run(f"SELECT ml_predict_saved({literal(artifact)},'[[0,0]]');", reject='invalid tree ensemble')
+ensemble['trees'] = []
+run(f"SELECT ml_predict_saved({literal(artifact)},'[[0,0]]');", reject='invalid tree ensemble')
+for name, options in [('rf_classifier', {'n_estimators':0}), ('decision_tree', {'max_depth':33}),
+                      ('xgboost_binary', {'subsample':1.1})]:
+    payload = literal(dict(data, params=options, target=[0]*4+[1]*4))
+    run(f"SELECT ml_train_named('{name}',{payload});", reject='invalid parameter')
+run("SELECT ml_train_model('m','rf_classifier','[0,1,2]','[[0],[1],[2]]','{}');"
+    "SELECT ml_export_model('m');", reject='binary forest requires')
+print('Tree artifact and parameter rejection passed')

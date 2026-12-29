@@ -3,7 +3,8 @@
 //! Pure Rust, zero external dependencies beyond std.
 
 /// A single node in a decision tree
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum TreeNode {
     /// Leaf node — prediction value
     Leaf { value: f64 },
@@ -41,6 +42,7 @@ impl Default for TreeParams {
 pub enum SplitCriterion {
     Mse,
     Gini,
+    BinaryProbability,
 }
 
 /// Build a single CART regression tree
@@ -53,6 +55,11 @@ pub fn build_tree(x: &[Vec<f64>], y: &[f64], params: &TreeParams) -> TreeNode {
 pub fn build_tree_classifier(x: &[Vec<f64>], y: &[f64], params: &TreeParams) -> TreeNode {
     let indices: Vec<usize> = (0..x.len()).collect();
     build_node(x, y, &indices, params, 0, SplitCriterion::Gini)
+}
+
+pub fn probability_tree(x: &[Vec<f64>], y: &[f64], params: &TreeParams) -> TreeNode {
+    let indices: Vec<_> = (0..x.len()).collect();
+    build_node(x, y, &indices, params, 0, SplitCriterion::BinaryProbability)
 }
 
 fn majority_value(y: &[f64], indices: &[usize]) -> f64 {
@@ -96,7 +103,9 @@ fn build_node(
 ) -> TreeNode {
     // Compute leaf value: mean of targets (regression) or majority class (classification)
     let leaf_value = match criterion {
-        SplitCriterion::Mse => indices.iter().map(|&i| y[i]).sum::<f64>() / indices.len() as f64,
+        SplitCriterion::Mse | SplitCriterion::BinaryProbability => {
+            indices.iter().map(|&i| y[i]).sum::<f64>() / indices.len() as f64
+        }
         SplitCriterion::Gini => majority_value(y, indices),
     };
 
@@ -170,7 +179,7 @@ fn build_node(
                             .map(|&i| (y[i] - right_mean).powi(2))
                             .sum::<f64>()
                 }
-                SplitCriterion::Gini => {
+                SplitCriterion::Gini | SplitCriterion::BinaryProbability => {
                     (left.len() as f64 * gini(y, &left) + right.len() as f64 * gini(y, &right))
                         / indices.len() as f64
                 }

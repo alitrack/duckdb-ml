@@ -39,6 +39,7 @@ pub enum Algorithm {
     KaplanMeier,
     Agglomerative,
     TSNE,
+    DecisionTreeClassifier,
 }
 
 impl std::fmt::Display for Algorithm {
@@ -77,6 +78,7 @@ impl std::fmt::Display for Algorithm {
             Algorithm::AdaBoost => write!(f, "adaboost"),
             Algorithm::KaplanMeier => write!(f, "kaplan_meier"),
             Algorithm::Agglomerative => write!(f, "agglomerative"),
+            Algorithm::DecisionTreeClassifier => write!(f, "tree_classifier"),
             Algorithm::TSNE => write!(f, "tsne"),
         }
     }
@@ -95,6 +97,7 @@ impl Algorithm {
             "cox" => Some(Algorithm::CoxProportionalHazards),
             "arima" => Some(Algorithm::Arima),
             "onnx" => Some(Algorithm::Onnx),
+            "tree_classifier" => Some(Algorithm::DecisionTreeClassifier),
             "decision_tree" => Some(Algorithm::DecisionTreeRegressor),
             "random_forest" => Some(Algorithm::RandomForestRegressor),
             "rf_classifier" => Some(Algorithm::RandomForestClassifier),

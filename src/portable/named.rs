@@ -121,6 +121,18 @@ fn fit(algo: &str, training: Training) -> Res<Named> {
     schema(&columns)?;
     check_rows(&rows, columns.len())?;
     let allowed: &[&str] = match algo {
+        "decision_tree" | "tree_classifier" => {
+            &["max_depth", "min_samples_leaf", "min_samples_split"]
+        }
+        "random_forest" | "rf_classifier" => &[
+            "max_depth",
+            "min_samples_leaf",
+            "min_samples_split",
+            "n_estimators",
+        ],
+        "xgboost_binary" | "xgboost_regression" => {
+            &["max_depth", "n_estimators", "learning_rate", "subsample"]
+        }
         "pca" => &["k", "n_components"],
         "linear_regression" => &[],
         "ridge_regression" => &["lambda"],
@@ -142,7 +154,7 @@ fn fit(algo: &str, training: Training) -> Res<Named> {
             }
             "lambda" | "alpha" => v >= 0.,
             "l1_ratio" => (0.0..=1.0).contains(&v),
-            _ => v > 0.,
+            _ => super::trees::valid_param(key, v),
         };
         if !valid {
             return Err(format!("invalid parameter: {key}").into());
@@ -154,7 +166,11 @@ fn fit(algo: &str, training: Training) -> Res<Named> {
     if algo == "pca" && !target.is_empty() {
         return Err("PCA takes no target".into());
     }
-    if algo != "logistic_regression" && target.iter().any(|v| !v.is_number()) {
+    if !matches!(
+        algo,
+        "logistic_regression" | "tree_classifier" | "rf_classifier" | "xgboost_binary"
+    ) && target.iter().any(|v| !v.is_number())
+    {
         return Err("numeric target required".into());
     }
     let preprocessing = if standardize {
@@ -200,6 +216,7 @@ fn predict(named: Named, batch: Batch) -> Res<String> {
     schema(&columns)?;
     let names = schema(&batch.columns)?;
     let expected = match &model {
+        Payload::Trees { ensemble } => ensemble.n_features,
         Payload::Pca { projection } => projection.n_features(),
         Payload::Regression { n_features, .. } => *n_features,
     };

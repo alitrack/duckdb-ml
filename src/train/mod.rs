@@ -125,7 +125,7 @@ pub fn train(
                 model_blob: Some(json.into_bytes()),
             })
         }
-        Algorithm::DecisionTreeRegressor => {
+        Algorithm::DecisionTreeRegressor | Algorithm::DecisionTreeClassifier => {
             let max_depth = params.get("max_depth").copied().unwrap_or(10.0) as usize;
             let min_samples_split =
                 params.get("min_samples_split").copied().unwrap_or(5.0) as usize;
@@ -135,7 +135,11 @@ pub fn train(
                 min_samples_leaf: params.get("min_samples_leaf").copied().unwrap_or(2.0) as usize,
                 max_features: None,
             };
-            let tree_node = tree::build_tree(x, y, &tp);
+            let tree_node = if algorithm == Algorithm::DecisionTreeClassifier {
+                tree::probability_tree(x, y, &tp)
+            } else {
+                tree::build_tree(x, y, &tp)
+            };
             let mut blob = Vec::new();
             blob.extend_from_slice(&(x[0].len() as u32).to_le_bytes());
             blob.extend_from_slice(&tree_node.to_bytes());

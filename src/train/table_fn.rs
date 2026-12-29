@@ -145,7 +145,8 @@ impl VTab for TrainFn {
     }
 }
 
-pub type RegistrationResult = Result<(String, String, Option<f64>, Option<f64>, usize, usize), Box<dyn Error>>;
+pub type RegistrationResult =
+    Result<(String, String, Option<f64>, Option<f64>, usize, usize), Box<dyn Error>>;
 
 /// Shared training pipeline used by both the ml_train table function and the
 /// ml_train_model scalar function (DuckFlow pipeline SQL).
@@ -243,15 +244,59 @@ pub(crate) fn train_in_registry(
 
     let n_samples = x.len();
     let n_feat = n_features;
+    if n_features == 0
+        && matches!(
+            algorithm,
+            Algorithm::DecisionTreeClassifier
+                | Algorithm::RandomForestClassifier
+                | Algorithm::DecisionTreeRegressor
+                | Algorithm::RandomForestRegressor
+                | Algorithm::XGBoostBinary
+                | Algorithm::XGBoostRegression
+        )
+    {
+        return Err("tree training requires features".into());
+    }
     if algorithm == Algorithm::LogisticRegression
         && (!y.contains(&0.0) || !y.contains(&1.0) || y.iter().any(|&v| v != 0.0 && v != 1.0))
     {
-        return Err("binary logistic regression requires both 0 and 1 or two string classes".into());
+        return Err(
+            "binary logistic regression requires both 0 and 1 or two string classes".into(),
+        );
+    }
+    let binary = y.contains(&0.) && y.contains(&1.) && y.iter().all(|v| *v == 0. || *v == 1.);
+    if (algorithm == Algorithm::DecisionTreeClassifier
+        || (algorithm == Algorithm::XGBoostBinary
+            && !params.get("num_class").is_some_and(|v| *v >= 3.)))
+        && !binary
+    {
+        return Err("binary tree needs both 0 and 1 or two string classes".into());
+    }
+    if algorithm == Algorithm::DecisionTreeClassifier
+        && params.iter().any(|(k, v)| {
+            !crate::portable::trees::valid_param(k, *v)
+                || !matches!(
+                    k.as_str(),
+                    "max_depth" | "min_samples_split" | "min_samples_leaf"
+                )
+        })
+    {
+        return Err("invalid tree parameter".into());
     }
     let result = train::train(algorithm, &x, &y, &params)?;
 
     if let Some(ref blob) = result.model_blob {
-        let registered = register_from_blob(algorithm, n_feat, n_samples, &params, blob)?;
+        let registered: Arc<dyn crate::model::MlModel> =
+            if algorithm == Algorithm::RandomForestClassifier && binary {
+                use crate::model::{tree::ForestClassifierModel, MlModel};
+                let mut forest = ForestClassifierModel::deserialize(blob)?;
+                forest.metadata.hyperparameters_json =
+                serde_json::json!({"binary_votes":true,"n_estimators":forest.forest.trees.len()})
+                    .to_string();
+                Arc::new(forest)
+            } else {
+                register_from_blob(algorithm, n_feat, n_samples, &params, blob)?
+            };
         registry.insert_labeled(model_name.to_string(), registered, label_map);
     } else {
         use crate::model::{
@@ -474,7 +519,11 @@ pub(crate) fn register_from_blob(
             Arc::new(m)
         }
         Algorithm::LogisticRegression => Arc::new(LogisticModel::deserialize(blob)?),
-        Algorithm::DecisionTreeRegressor => Arc::new(TreeModel::deserialize(blob)?),
+        Algorithm::DecisionTreeRegressor | Algorithm::DecisionTreeClassifier => {
+            let mut tree = TreeModel::deserialize(blob)?;
+            tree.metadata.algorithm = algorithm;
+            Arc::new(tree)
+        }
         Algorithm::RandomForestRegressor => Arc::new(ForestModel::deserialize(blob)?),
         Algorithm::RandomForestClassifier => Arc::new(ForestClassifierModel::deserialize(blob)?),
         Algorithm::KMeans => Arc::new(KMeansModel::deserialize(blob)?),
@@ -496,8 +545,9 @@ pub(crate) fn register_from_blob(
         Algorithm::XGBoostRegression | Algorithm::XGBoostBinary => {
             // GBDT models are serialized as XGBoost JSON
             use crate::model::xgboost::XgbModelWrapper;
-            let model = XgbModelWrapper::new(blob.to_vec())
+            let mut model = XgbModelWrapper::new(blob.to_vec())
                 .map_err(|e| format!("GBDT deserialize: {e:?}"))?;
+            model.metadata.algorithm = algorithm;
             return Ok(Arc::new(model));
         }
         Algorithm::MlpRegressor => {

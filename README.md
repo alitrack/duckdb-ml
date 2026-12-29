@@ -1,7 +1,7 @@
 # duckdb-ml
 
 **Lightweight, columnar-native, train+inference ML extension for DuckDB.**
-Zero Python dependencies. 34 algorithms + Mendelian Randomization suite in pure Rust.
+Zero Python dependencies. 35 algorithms + Mendelian Randomization suite in pure Rust.
 
 ```sql
 -- Train
@@ -49,7 +49,7 @@ SELECT ml_assoc_rules(
 |----------|-----------|
 | **Regression** | `linear_regression`, `ridge_regression`, `lasso_regression`, `elastic_net`, `robust` (Huber), `polynomial_regression` (degree ≥ 1, per-feature powers, no interaction terms) |
 | **Kernel** | `svm` (classification), `svr` (ε-SVR regression: linear/rbf/poly/sigmoid kernels, hand-written working-set SMO) |
-| **Trees** | `decision_tree`, `random_forest` (regression), `rf_classifier` (Gini splits, majority vote; string labels auto-encoded), `adaboost` (SAMME weighted stump ensemble) |
+| **Trees** | `decision_tree`, `random_forest` (regression), `tree_classifier` (binary CART), `rf_classifier` (Gini splits, majority vote; string labels auto-encoded), `adaboost` (SAMME weighted stump ensemble) |
 | **Generalized Linear** | `logistic_regression` (binary), `multilogistic` (softmax multi-class), `ordinal` (cumulative-logit ordered multi-class) |
 | **Survival** | `cox` (proportional hazards, via `ml_cox_train`), `kaplan_meier` (product-limit curve, via `ml_km_train`; predict = median survival) |
 | **Data Aug** | `ml_smote(x_json, y_json, k, dup_ratio)` — deterministic minority oversampling (JSON out) |
@@ -352,7 +352,7 @@ SELECT ml_predict_mixed(m, '{
   strings such as `["age"]`, `["city","B"]` and `["city",null]`. The inner v2
   model optionally standardizes all encoded columns, including indicators. Use
   trusted artifacts only. Raw category labels are stored in clear text.
-* The same eight algorithms and target rules as named training apply. For categorical
+* The same fourteen algorithms and target rules as named training apply. For categorical
   polynomial regression above degree one, supply positive `lambda` because powers of
   binary indicators are redundant. Dense encoding accepts up to 1,024 input and
   1,024 encoded features and 10 million encoded cells per batch before polynomial
@@ -379,7 +379,7 @@ SELECT ml_predict_named(artifact, '{
 }') FROM models;
 ```
 
-* The eight algorithms marked for saved scoring below support named training. Supply
+* The fourteen algorithms marked for saved scoring below support named training. Supply
   `target` for regression or binary classification. Omit it for PCA. Optional `params`
   accepts algorithm-specific numeric settings. Ridge requires positive `lambda`.
   Polynomial `degree` is 1–32. Iteration counts are integers from 1 to 1,000,000.
@@ -421,7 +421,36 @@ known provenance. Validation checks structure and version, not statistical authe
   the model and its labels together. The Rust registry now uses `insert_labeled` in place
   of separate `insert_label_map` calls.
 * PCA returns the same fields as `ml_pca_output`. String targets are supported for export
-  only for binary logistic regression. Unsupported models and malformed rows raise errors.
+  for binary logistic regression and the binary trees below. Unsupported models and malformed rows raise errors.
+
+### Portable trees
+
+```sql
+SELECT ml_train_model('cart', 'tree_classifier', '[0,0,0,1,0,1,1,1]',
+                      '[[0],[0],[0],[0],[2],[2],[2],[2]]', '{}');
+CREATE TABLE saved_cart AS SELECT ml_export_model('cart') AS payload;
+SELECT ml_predict_saved(payload, '[[1],[1.5]]') FROM saved_cart;
+-- positive_probability [0.25, 0.75], predictions [0, 1]
+```
+
+* The six tree algorithms below support positional, named and mixed scoring.
+  Binary exports require both 0 and 1 or two distinct string labels. The second
+  sorted class is positive. `ml_predict_proba` returns the same class and
+  probability fields as saved scoring. No coefficient vector is available.
+* CART routes equality left and reports the positive fraction in each Gini leaf.
+  RF reports the fraction of trees voting positive. Both break a 50% tie in
+  favor of class zero. `ml_binary_eval` uses an inclusive threshold, so at 0.5
+  its confusion matrix can differ on ties. Vote shares are uncalibrated.
+* Locally trained GBDT uses the registered scorer's strict `<` split. Stored
+  leaves already include shrinkage. Scoring adds their sum to the base margin
+  and applies sigmoid for binary models. The saved learning rate is descriptive.
+  Live `ml_predict` for binary GBDT returns a probability. Saved `predictions`
+  use a 0.5 inclusive cutoff. Compare live scores to `positive_probability`.
+* Named and mixed fits accept integer `max_depth` (1–32), `n_estimators`
+  (forests and GBDT, 1–10000), `min_samples_split` and `min_samples_leaf`
+  (CART and forests, 1–10^9), positive GBDT `learning_rate` and `subsample`
+  in (0, 1]. Portable trees reject depth above 32 or more than 10000 trees.
+  Multiclass, externally loaded XGBoost and AdaBoost exports remain unsupported.
 
 ### Algorithm audit
 
@@ -442,14 +471,15 @@ listed outputs across fresh CLI processes. It does not assess predictive accurac
 | `cox` | `ml_cox_train` | — | — |
 | `arima` | `ml_train_model` | — | — |
 | `onnx` | external (optional ONNX build) | — | — |
-| `decision_tree` | `ml_train_model` | — | — |
-| `random_forest` | `ml_train_model` | — | — |
-| `rf_classifier` | `ml_train_model` | — | — |
+| `decision_tree` | `ml_train_model` | numeric | — |
+| `tree_classifier` | `ml_train_model` | probability and class | — |
+| `random_forest` | `ml_train_model` | numeric | — |
+| `rf_classifier` | `ml_train_model` | probability and class | — |
 | `kmeans` | `ml_train_model` | — | — |
 | `xgboost_regressor` | external XGBoost | — | — |
 | `xgboost_classifier` | external XGBoost | — | — |
-| `xgboost_regression` | `ml_train_model` | — | — |
-| `xgboost_binary` | `ml_train_model` | — | — |
+| `xgboost_regression` | `ml_train_model` | numeric | — |
+| `xgboost_binary` | `ml_train_model` | probability and class | — |
 | `knn_regressor` | `ml_train_model` | — | — |
 | `knn_classifier` | `ml_train_model` | — | — |
 | `naive_bayes` | `ml_train_model` | — | — |
@@ -805,7 +835,7 @@ Result JSON: `{"results":[{"row_id":1,"score":0.99},...],"scanned":N,
   2026-08) is deferred until a >500k-row benchmark shows full-scan is too slow.
 - **Pure Rust XGBoost** — train GBDT ensembles, serialize to XGBoost-compatible JSON
 - **External Models** — load ONNX and pre-trained XGBoost JSON files
-- **34 algorithms** — linear, trees, boosting, neural, distance, bayesian, clustering, dim reduction
+- **35 algorithms** — linear, trees, boosting, neural, distance, bayesian, clustering, dim reduction
 - **Mendelian Randomization** — ivw, mr-egger, weighted median, 2SLS, presso-style outlier screening, Steiger directionality (validated against R TwoSampleMR)
 
 ## Release notes

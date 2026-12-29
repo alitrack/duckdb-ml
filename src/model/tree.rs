@@ -4,7 +4,7 @@ use crate::train::tree::{self, RandomForest, RandomForestClassifier, TreeNode};
 /// Single Decision Tree regression model
 pub struct TreeModel {
     pub metadata: ModelMetadata,
-    tree: TreeNode,
+    pub(crate) tree: TreeNode,
 }
 
 impl TreeModel {
@@ -30,11 +30,16 @@ impl MlModel for TreeModel {
                 got: features.len(),
             });
         }
-        Ok(tree::predict_tree(&self.tree, features))
+        let value = tree::predict_tree(&self.tree, features);
+        Ok(if self.algorithm() == Algorithm::DecisionTreeClassifier {
+            f64::from(value > 0.5)
+        } else {
+            value
+        })
     }
 
     fn algorithm(&self) -> Algorithm {
-        Algorithm::DecisionTreeRegressor
+        self.metadata.algorithm
     }
 
     fn metadata(&self) -> &ModelMetadata {
@@ -76,7 +81,7 @@ impl MlModel for TreeModel {
 /// Random Forest regression ensemble model
 pub struct ForestModel {
     pub metadata: ModelMetadata,
-    forest: RandomForest,
+    pub(crate) forest: RandomForest,
 }
 
 impl ForestModel {
@@ -188,7 +193,7 @@ impl MlModel for ForestModel {
 /// Random Forest classifier ensemble model (Gini trees, majority vote)
 pub struct ForestClassifierModel {
     pub metadata: ModelMetadata,
-    forest: RandomForestClassifier,
+    pub(crate) forest: RandomForestClassifier,
 }
 
 impl ForestClassifierModel {

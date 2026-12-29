@@ -53,6 +53,42 @@ impl XgbTree {
 }
 
 impl XgbModel {
+    // Only the in-process trainer supplies these buffers. Keep post-shrinkage leaves.
+    pub(crate) fn portable_parts(
+        &self,
+    ) -> Result<(f64, Vec<crate::train::tree::TreeNode>), String> {
+        use crate::train::tree::TreeNode;
+        fn node(t: &XgbTree, i: usize, depth: usize) -> Result<TreeNode, String> {
+            if depth > 32 || i >= t.left_children.len() {
+                return Err("invalid tree or depth exceeds 32".into());
+            }
+            let (l, r) = (t.left_children[i], t.right_children[i]);
+            let value = t.split_conditions[i];
+            if (l, r) == (-1, -1) {
+                return Ok(TreeNode::Leaf { value });
+            }
+            Ok(TreeNode::Split {
+                feature_index: t.split_indices[i] as usize,
+                threshold: value,
+                left: Box::new(node(t, l as usize, depth + 1)?),
+                right: Box::new(node(t, r as usize, depth + 1)?),
+            })
+        }
+        if !matches!(
+            self.objective.as_str(),
+            "binary:logistic" | "reg:squarederror"
+        ) {
+            return Err("unsupported portable model objective".into());
+        }
+        Ok((
+            self.base_score,
+            self.trees
+                .iter()
+                .map(|t| node(t, 0, 0))
+                .collect::<Result<_, _>>()?,
+        ))
+    }
+
     /// Parse XGBoost JSON model from bytes
     pub fn from_json(json_bytes: &[u8]) -> Result<Self, String> {
         let root: Value =
@@ -271,7 +307,7 @@ use super::{Algorithm, MlModel, ModelError, ModelMetadata};
 pub struct XgbModelWrapper {
     model: XgbModel,
     json_bytes: Vec<u8>,
-    metadata: ModelMetadata,
+    pub(crate) metadata: ModelMetadata,
 }
 
 impl XgbModelWrapper {

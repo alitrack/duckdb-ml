@@ -1,4 +1,5 @@
 //! Versioned, data-only scoring artifacts. Never deserialize user-provided native blobs.
+pub(crate) mod trees;
 use crate::model::{
     global_registry, lasso::LassoModel, linear::LinearModel, logistic::LogisticModel,
     pca::PcaModel, poly::PolyModel, Algorithm, MlModel,
@@ -22,6 +23,9 @@ struct Artifact {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Payload {
+    Trees {
+        ensemble: trees::Ensemble,
+    },
     Regression {
         algorithm: String,
         n_features: usize,
@@ -41,6 +45,12 @@ impl Artifact {
     fn capture_in(registry: &crate::model::ModelRegistry, name: &str) -> Res<Self> {
         let (m, labels) = registry.get_labeled(name).ok_or("model not loaded")?;
         let algo = m.algorithm();
+        if let Some(ensemble) = trees::Ensemble::capture(m.as_ref(), &labels)? {
+            return Ok(Self {
+                version: 1,
+                model: Payload::Trees { ensemble },
+            });
+        }
         if labels.is_some() && algo != Algorithm::LogisticRegression {
             return Err("string targets supported only for binary logistic export".into());
         }
@@ -99,6 +109,7 @@ impl Artifact {
             return Err("unsupported model version".into());
         }
         match &self.model {
+            Payload::Trees { ensemble } => ensemble.validate()?,
             Payload::Pca { projection } if !projection.valid_shape() => {
                 return Err("invalid PCA dimensions or ratios".into())
             }
@@ -138,6 +149,9 @@ impl Artifact {
     }
     fn score_rows(self, x: Vec<Vec<f64>>, probability_only: bool) -> Res<String> {
         self.validate()?;
+        if let Payload::Trees { ensemble } = &self.model {
+            return ensemble.score(&x, probability_only);
+        }
         let Payload::Regression {
             algorithm,
             n_features: _,
@@ -200,7 +214,7 @@ fn export(name: &str, _: &str) -> Res<String> {
 fn coefficients(name: &str, _: &str) -> Res<String> {
     let a = Artifact::capture(name)?;
     a.validate()?;
-    if matches!(a.model, Payload::Pca { .. }) {
+    if !matches!(a.model, Payload::Regression { .. }) {
         return Err("regression model required".into());
     }
     Ok(serde_json::to_string(&a.model)?)
