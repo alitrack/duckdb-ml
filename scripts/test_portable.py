@@ -432,3 +432,68 @@ for invalid_request, reason in [
     (dict(columns=['x','z'], rows=[[i,2*i] for i in range(5)], target=[1,2,3,4,7]), 'rank deficient'),
 ]:
     run(f"SELECT ml_ols_diagnostics({literal(invalid_request)});", reject=reason)
+
+# Model-independent evaluation, including a tied score at the decision boundary.
+def binary_eval(y, p, **options):
+    request = dict(target=y, positive_probability=p, **options)
+    return json.loads(run(f"SELECT ml_binary_eval({literal(request)});"))
+
+
+labels = [0,0,1,0,1,1,0,1]
+probs = [.1,.2,.4,.5,.5,.7,.8,.9]
+evaluation = binary_eval(labels, probs, groups=4)
+if evaluation != binary_eval(labels[::-1], probs[::-1], groups=4):
+    raise ValueError('row order changed evaluation')
+if (evaluation['youden'] != {'thresholds':[.4], 'j':.5}
+        or [evaluation['metrics'][k] for k in ['tp','fp','tn','fn']] != [3,2,2,1]
+        or [g['n'] for g in evaluation['calibration']] != [2,3,1,2]
+        or not evaluation['hosmer_lemeshow']['sparse']):
+    raise ValueError(evaluation)
+# Independent pairwise DeLong placements, unlike the sorted production scan.
+pos = [p for y,p in zip(labels, probs) if y]
+neg = [p for y,p in zip(labels, probs) if not y]
+credit = [[float(a>b)+.5*(a==b) for b in neg] for a in pos]
+se = math.sqrt(sum(statistics.variance(map(statistics.mean, rows))/size
+                   for rows,size in [(credit,len(pos)), (zip(*credit),len(neg))]))
+checks = [evaluation['roc_auc'], evaluation['delong_95']['se'], evaluation['delong_95']['low'],
+          evaluation['delong_95']['high'], evaluation['average_precision'], evaluation['brier'],
+          evaluation['hosmer_lemeshow']['chi_square'], evaluation['hosmer_lemeshow']['p_value']]
+for got,want in zip(checks,[.71875,se,.30940462815031516,1.,11/15,.20625,
+                            3.1852240896358555,.20339364396113105], strict=True):
+    if not math.isclose(got,want,abs_tol=1e-12,rel_tol=1e-12):
+        raise ValueError((got,want))
+for point,cut in zip(evaluation['curve'], [None,.9,.8,.7,.5,.4,.2,.1], strict=True):
+    picked = [y for y,p in zip(labels,probs) if cut is not None and p>=cut]
+    if (point['threshold'] != cut or point['recall'] != point['tpr']
+            or point['tpr'] != sum(picked)/4 or point['fpr'] != picked.count(0)/4
+            or point['precision'] != (sum(picked)/len(picked) if picked else 1.)):
+        raise ValueError(point)
+small = binary_eval([0,1,0],[0,.4,1])
+if (small['delong_95']['status'] != 'insufficient_class_size'
+        or small['hosmer_lemeshow']['status'] != 'zero_expected_count'):
+    raise ValueError(small)
+tied = binary_eval(labels,[.3]*8,threshold=.4)
+if tied['metrics']['ppv'] is not None or tied['hosmer_lemeshow']['status'] != 'too_few_groups':
+    raise ValueError(tied)
+if binary_eval([1,0,1,0],[.9,.8,.7,.6])['youden']['thresholds'] != [.9,.7]:
+    raise ValueError('missing tied optima')
+for options, reason in [({'groups':2},'groups must'),({'threshold':1.1},'threshold outside'),
+                        ({'target':[1]*8},'both classes'),({'target':[0]},'equal length'),
+                        ({'positive_probability':[-1]*8},'probability outside')]:
+    payload = {**dict(target=labels,positive_probability=probs), **options}
+    run(f"SELECT ml_binary_eval({literal(payload)});",reject=reason)
+
+# Score new rows with the saved fit, then feed probabilities directly into SQL.
+with tempfile.TemporaryDirectory() as tmp:
+    db = Path(tmp) / 'validation.db'
+    run(f"CREATE TABLE models AS SELECT ml_fit_summary('logistic_regression',{literal(logit_input)}) "
+        "AS fit; SELECT count(*) FROM models;",db)
+    batch = literal(dict(columns=['g','x'],rows=[['B',.25],['A',2.5],['B',3.75],['A',1.25]]))
+    query = f"SELECT ml_predict_mixed(fit->'artifact',{batch}) AS scored FROM models"
+    saved = json.loads(run(query,db,readonly=True))
+    actual = json.loads(run("SELECT ml_binary_eval(json_object('target',[0,1,1,0],"
+                            f"'positive_probability', scored->'positive_probability')) FROM ({query});",
+                            db,readonly=True))
+    if actual != binary_eval([0,1,1,0],saved['positive_probability']):
+        raise ValueError('saved model evaluation mismatch')
+print('Binary evaluation, ties, invalid inputs and held-out scoring passed')

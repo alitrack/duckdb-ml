@@ -81,6 +81,7 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     con.register_scalar_function::<model::sentence::EmbedSentenceFn>("ml_embed_sentence")?;
     con.register_scalar_function::<embed::SimilarityFn>("ml_similarity_value")?;
     con.register_scalar_function::<assoc_rules::AssocRulesFn>("ml_assoc_rules")?;
+    con.register_scalar_function::<portable::BinaryEval>("ml_binary_eval")?;
     con.register_scalar_function::<metrics::MetricsFn>("ml_metrics")?;
     con.register_scalar_function::<cross_validate::CrossValidateFn>("ml_cross_validate")?;
     con.register_scalar_function::<scalar::CoxTrainFn>("ml_cox_train")?;

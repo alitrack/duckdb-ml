@@ -65,6 +65,44 @@ SELECT ml_assoc_rules(
 | **Dim Reduction** | `pca` (unsupervised), `lda` (supervised, generalized eigenproblem S_b v = λ S_w v, ridge-Cholesky + deflated power iteration), `tsne` (nonlinear 2D embedding, deterministic; predict = nearest-row embedding) |
 | **External** | `xgboost_regressor`, `xgboost_classifier` (load via `ml_load_xgboost`), `onnx` (load via `ml_load_onnx`) |
 
+## Binary probability evaluation (source build)
+
+`ml_binary_eval(request_json)` accepts aligned, nonempty `target` (numeric 0/1,
+both classes required) and `positive_probability` (probability of event 1 in
+[0,1]). Pass held-out predictions in label order. For a saved logistic model,
+use `ml_predict_mixed` and extract `positive_probability`. No fitting occurs.
+
+```sql
+SELECT ml_binary_eval('{
+  "target":[0,0,1,0,1,1,0,1],
+  "positive_probability":[0.1,0.2,0.4,0.5,0.5,0.7,0.8,0.9],
+  "threshold":0.5, "groups":4
+}') AS evaluation;
+```
+
+* `metrics` uses probability **at least** `threshold` (default 0.5), including ties.
+  Legacy `ml_metrics` keeps its strict greater-than rule. Undefined PPV or NPV
+  is null. `brier` is the mean squared probability error.
+* Plot `curve` as (fpr,tpr) or (recall,precision). The initial null threshold
+  means predict none, with precision 1 by plotting convention. Remaining points
+  include each distinct score in descending order. `average_precision` sums
+  precision times recall increments. `roc_auc` gives half credit to ties and
+  never flips the score direction. `delong_95` uses the unpaired-observation
+  DeLong placement variance and a clipped normal interval for one AUC. Check
+  `status` for fewer than two of either class or a degenerate zero-width interval.
+* `youden.thresholds` lists all observed scores maximizing sensitivity + specificity
+  − 1. A maximum of zero gives no improvement over a constant decision. Choose
+  thresholds on development data and freeze them before final validation.
+* `calibration` uses ascending nearest-rank cuts (`groups` defaults to 10, range
+  3–100), extending each cut through ties and skipping empty groups. Plot
+  `mean_probability` against `observed_rate`. `hosmer_lemeshow` uses effective
+  groups minus two degrees of freedom. Check `status` before reading the statistic.
+  Fewer than three groups, zero expected cells or overflow prevent this test.
+  `sparse` warns of expected counts below five. The p-value is approximate,
+  sensitive to grouping and not proof of calibration.
+* The full JSON request and response must fit in memory. One sort serves both
+  curves and calibration. Output grows with the number of distinct probabilities.
+
 ## Metrics & Model Validation
 
 Model-quality tools (MADlib `pred_metrics` / `validation` counterparts):
