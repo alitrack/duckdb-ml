@@ -145,6 +145,8 @@ impl VTab for TrainFn {
     }
 }
 
+pub type RegistrationResult = Result<(String, String, Option<f64>, Option<f64>, usize, usize), Box<dyn Error>>;
+
 /// Shared training pipeline used by both the ml_train table function and the
 /// ml_train_model scalar function (DuckFlow pipeline SQL).
 /// Returns (model_name, algorithm, r_squared, mse, n_samples, n_features).
@@ -154,7 +156,25 @@ pub fn train_and_register(
     target_json: &str,
     features_json: &str,
     params_json: &str,
-) -> Result<(String, String, Option<f64>, Option<f64>, usize, usize), Box<dyn Error>> {
+) -> RegistrationResult {
+    train_in_registry(
+        global_registry(),
+        model_name,
+        algorithm_str,
+        target_json,
+        features_json,
+        params_json,
+    )
+}
+
+pub(crate) fn train_in_registry(
+    registry: &crate::model::ModelRegistry,
+    model_name: &str,
+    algorithm_str: &str,
+    target_json: &str,
+    features_json: &str,
+    params_json: &str,
+) -> RegistrationResult {
     use crate::train;
 
     let algorithm = Algorithm::parse_algorithm(algorithm_str).ok_or_else(|| {
@@ -232,7 +252,7 @@ pub fn train_and_register(
 
     if let Some(ref blob) = result.model_blob {
         let registered = register_from_blob(algorithm, n_feat, n_samples, &params, blob)?;
-        global_registry().insert_labeled(model_name.to_string(), registered, label_map);
+        registry.insert_labeled(model_name.to_string(), registered, label_map);
     } else {
         use crate::model::{
             fcm::FcmModel, lasso::LassoModel, linear::LinearModel, logistic::LogisticModel,
@@ -326,10 +346,10 @@ pub fn train_and_register(
                 return Err("Linear training result for non-linear algorithm".into());
             }
         };
-        global_registry().insert_labeled(model_name.to_string(), model, label_map);
+        registry.insert_labeled(model_name.to_string(), model, label_map);
     }
 
-    global_registry().cache_dataset(model_name, x);
+    registry.cache_dataset(model_name, x);
 
     Ok((
         model_name.to_string(),

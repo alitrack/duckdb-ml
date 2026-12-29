@@ -36,9 +36,10 @@ enum Payload {
 }
 impl Artifact {
     fn capture(name: &str) -> Res<Self> {
-        let (m, labels) = global_registry()
-            .get_labeled(name)
-            .ok_or("model not loaded")?;
+        Self::capture_in(global_registry(), name)
+    }
+    fn capture_in(registry: &crate::model::ModelRegistry, name: &str) -> Res<Self> {
+        let (m, labels) = registry.get_labeled(name).ok_or("model not loaded")?;
         let algo = m.algorithm();
         if labels.is_some() && algo != Algorithm::LogisticRegression {
             return Err("string targets supported only for binary logistic export".into());
@@ -133,8 +134,10 @@ impl Artifact {
         Ok(())
     }
     fn score(self, input: &str, probability_only: bool) -> Res<String> {
+        self.score_rows(serde_json::from_str(input)?, probability_only)
+    }
+    fn score_rows(self, x: Vec<Vec<f64>>, probability_only: bool) -> Res<String> {
         self.validate()?;
-        let x: Vec<Vec<f64>> = serde_json::from_str(input)?;
         let Payload::Regression {
             algorithm,
             n_features: _,
@@ -250,6 +253,10 @@ scalar!(Export, 1, export);
 scalar!(Coefficients, 1, coefficients);
 scalar!(Probability, 2, probabilities);
 scalar!(Saved, 2, saved);
+mod named;
+scalar!(TrainNamed, 2, train_named);
+scalar!(PredictNamed, 2, predict_named);
+use named::{predict_named, train_named};
 
 #[cfg(test)]
 mod tests {

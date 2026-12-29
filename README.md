@@ -122,6 +122,42 @@ SELECT ml_cross_validate('linear_regression',
 > `INSTALL stats_duck; LOAD stats_duck;` — it composes cleanly with `ml_*`
 > functions in the same query.
 
+## Named features and preprocessing (source build)
+
+`ml_train_named(algorithm, training_json)` returns a self-contained v2 JSON string.
+It trains in a private registry and does not replace any live model. Persist that string
+and call `ml_predict_named(artifact, batch_json)` with raw numeric rows. This example
+predicts 290 (up to floating-point rounding) after swapping the input columns.
+
+```sql
+CREATE TABLE models AS
+SELECT ml_train_named('linear_regression', '{
+  "columns":["age","weight"],
+  "rows":[[25,60],[35,55],[45,75],[55,65]],
+  "target":[230,235,315,305],
+  "standardize":true
+}') AS artifact;
+
+SELECT ml_predict_named(artifact, '{
+  "columns":["weight","age"], "rows":[[70,40]]
+}') FROM models;
+```
+
+* The eight algorithms marked for saved scoring below support named training. Supply
+  `target` for regression or binary classification. Omit it for PCA. Optional `params`
+  accepts algorithm-specific numeric settings. Ridge requires positive `lambda`.
+  Polynomial `degree` is 1–32. Iteration counts are integers from 1 to 1,000,000.
+* `standardize` defaults to false. When true, training stores column means and sample
+  standard deviations (denominator n−1). Constant columns and fewer than two rows
+  are rejected in this mode. Coefficients and PCA loadings refer to transformed inputs.
+  Scoring reuses these statistics even for a single observation.
+* Names are case-sensitive and exact. Supply each nonblank name once. Missing, extra,
+  duplicate or renamed columns, null cells and inconsistent widths fail the query.
+  Rows follow the supplied column order. Names cannot detect incorrectly labelled values
+  or changed units. Only use artifacts from trusted sources.
+* The positional v1 APIs below retain their existing behavior. Keep the two formats
+  separate. An old artifact cannot recover missing feature names or training statistics.
+
 ## Portable scoring (source build)
 
 Train and save in a persistent DuckDB database, then reopen that database (optionally read-only) and load the same extension.

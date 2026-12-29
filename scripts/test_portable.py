@@ -2,6 +2,7 @@
 import json
 import math
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -85,3 +86,62 @@ with tempfile.TemporaryDirectory() as tmp:
     run(train('pca') + "SELECT ml_coefficients('m')", reject='regression model required')
     run(train('pca') + "SELECT ml_export_model('m')", db)
     run("FROM ml_predict('m','[1,2]')", db, reject='not loaded')
+
+# Named artifacts are independent of the live model registry. Compare both
+# preprocessing modes with a second process and independently scaled v1 input.
+
+
+def literal(value):
+    return "'" + json.dumps(value, ensure_ascii=False).replace("'", "''") + "'"
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    db = Path(tmp) / 'named.db'
+    columns = ['年龄', "patient's weight"]
+    rows = [[i+25, 53 + (i*i % 7)] for i in range(12)]
+    probe = [[42, 67], [33, 45]]
+    ordered = literal(dict(columns=columns, rows=probe))
+    shuffled = literal(dict(columns=columns[::-1], rows=[r[::-1] for r in probe]))
+    for name in sorted(portable):
+        for scale in (False, True):
+            target = [] if name == 'pca' else [0]*6+[1]*6
+            if name == 'logistic_regression':
+                target = ['无']*6 + ['有']*6
+            params = {'lambda': 1} if name == 'ridge_regression' else {}
+            data = dict(columns=columns, rows=rows, target=target, params=params, standardize=scale)
+            first = run(f"CREATE OR REPLACE TABLE artifacts AS SELECT ml_train_named('{name}',"
+                        f"{literal(data)}) AS a; SELECT ml_predict_named(a,{ordered}) FROM artifacts;", db)
+            again = run(f"SELECT ml_predict_named(a,{shuffled}) FROM artifacts;", db, readonly=True)
+            if first != again:
+                raise ValueError((name, scale, first, again))
+            if scale:
+                obj = json.loads(run('SELECT a FROM artifacts;', db, readonly=True))
+                means = [statistics.mean(c) for c in zip(*rows)]
+                sds = [statistics.stdev(c) for c in zip(*rows)]
+                for field, expected in [('mean', means), ('sd', sds)]:
+                    for actual, ref in zip(obj['preprocessing'][field], expected, strict=True):
+                        if not math.isclose(actual, ref, rel_tol=1e-12):
+                            raise ValueError((name, field, actual, ref))
+                # Use the verified stored floats to avoid platform-dependent rounding.
+                prep = obj['preprocessing']
+                scaled = [[(v-prep['mean'][j])/prep['sd'][j] for j, v in enumerate(r)] for r in probe]
+                inner = literal(dict(version=1, model=obj['model']))
+                if run(f"SELECT ml_predict_saved({inner},{literal(scaled)});") != again:
+                    raise ValueError((name, 'incorrect scaling'))
+            print(name, 'named replay', scale)
+    for bad, reason in [(['年龄'], 'missing feature'), (columns+['new'], 'extra feature'),
+                        (['年龄']*2, 'duplicate feature'), (['AGE', columns[1]], 'missing feature')]:
+        batch = literal(dict(columns=bad, rows=[[0]*len(bad)]))
+        run(f"SELECT ml_predict_named(a,{batch}) FROM artifacts;", db, reason, readonly=True)
+    obj = json.loads(run('SELECT a FROM artifacts;', db, readonly=True))
+    obj['preprocessing'].pop('sd')
+    run(f"SELECT ml_predict_named({literal(obj)},{ordered});", reject='missing field')
+    run(f"SELECT ml_predict_named(a,'[[42,67]]') FROM artifacts;", db, 'invalid type', readonly=True)
+    # Independent target in raw units: y = 2*age + 3*weight - 4.
+    data = dict(columns=columns, rows=rows, standardize=True,
+                target=[2*x + 3*y - 4 for x, y in rows])
+    values = run(f"SELECT ml_predict_named(ml_train_named('linear_regression',"
+                 f"{literal(data)}),{shuffled});")
+    for (x, y), actual in zip(probe, json.loads(values)['predictions'], strict=True):
+        if not math.isclose(actual, 2*x + 3*y - 4, abs_tol=1e-10, rel_tol=0):
+            raise ValueError(('raw units', x, y, actual))
