@@ -1,4 +1,5 @@
 //! Named v2 artifacts keep preprocessing coupled to the model, outside the global cache.
+pub(super) mod mixed;
 use super::{Artifact, Payload, Res};
 use crate::{model::ModelRegistry, train::table_fn::train_in_registry};
 use serde::{Deserialize, Serialize};
@@ -103,13 +104,20 @@ impl Transform {
 }
 
 pub(super) fn train_named(algo: &str, input: &str) -> Res<String> {
+    Ok(serde_json::to_string(&fit(
+        algo,
+        serde_json::from_str(input)?,
+    )?)?)
+}
+
+fn fit(algo: &str, training: Training) -> Res<Named> {
     let Training {
         columns,
         mut rows,
         target,
         params,
         standardize,
-    } = serde_json::from_str(input)?;
+    } = training;
     schema(&columns)?;
     check_rows(&rows, columns.len())?;
     let allowed: &[&str] = match algo {
@@ -166,25 +174,28 @@ pub(super) fn train_named(algo: &str, input: &str) -> Res<String> {
     )?;
     let artifact = Artifact::capture_in(&registry, "named")?;
     artifact.validate()?;
-    Ok(serde_json::to_string(&Named {
+    Ok(Named {
         version: 2,
         columns,
         preprocessing,
         model: artifact.model,
-    })?)
+    })
 }
 
 pub(super) fn predict_named(json: &str, input: &str) -> Res<String> {
+    predict(serde_json::from_str(json)?, serde_json::from_str(input)?)
+}
+fn predict(named: Named, batch: Batch) -> Res<String> {
     let Named {
         version,
         columns,
         preprocessing,
         model,
-    } = serde_json::from_str(json)?;
+    } = named;
     if version != 2 {
         return Err("unsupported named model version".into());
     }
-    let batch: Batch = serde_json::from_str(input)?;
+
     let width = columns.len();
     schema(&columns)?;
     let names = schema(&batch.columns)?;

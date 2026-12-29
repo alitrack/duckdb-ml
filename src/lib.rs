@@ -59,6 +59,8 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     con.register_scalar_function::<scalar::PredictBatchValueFn>("ml_predict_batch_value")?;
     con.register_scalar_function::<portable::TrainNamed>("ml_train_named")?;
     con.register_scalar_function::<portable::PredictNamed>("ml_predict_named")?;
+    con.register_scalar_function::<portable::TrainMixed>("ml_train_mixed")?;
+    con.register_scalar_function::<portable::PredictMixed>("ml_predict_mixed")?;
     con.register_scalar_function::<portable::Export>("ml_export_model")?;
     con.register_scalar_function::<portable::Saved>("ml_predict_saved")?;
     con.register_scalar_function::<portable::Coefficients>("ml_coefficients")?;

@@ -122,6 +122,45 @@ SELECT ml_cross_validate('linear_regression',
 > `INSTALL stats_duck; LOAD stats_duck;` — it composes cleanly with `ml_*`
 > functions in the same query.
 
+## Mixed features and missing values (source build)
+
+`ml_train_mixed` fits the encoder and the model on the same training rows. Split off
+validation data before calling it. Save its v3 JSON string and pass raw rows to
+`ml_predict_mixed`. The example returns predictions of 60 and 70.
+
+```sql
+CREATE TABLE fitted AS SELECT ml_train_mixed('linear_regression', '{
+  "columns":["age","city"], "categorical":["city"],
+  "numeric_fill":"median", "category_fill":"mode",
+  "rows":[[10,"A"],[20,"B"],[30,"A"],[40,"B"],[null,null]],
+  "target":[20,50,60,90,50], "standardize":true
+}') AS m;
+SELECT ml_predict_mixed(m, '{
+  "columns":["city","age"], "rows":[["B",null],[null,35]]
+}') FROM fitted;
+```
+
+* List string features in `categorical` (use `[]` for numeric inputs only). Other
+  columns must be numbers. JSON `null` means missing. Empty strings and the string
+  `"null"` are ordinary categories. Column names must match exactly in any order.
+* Set `numeric_fill` to `mean` or `median` and `category_fill` to `mode` or `separate`.
+  Both settings are required. Rules use observed training values only. Labels sort
+  by UTF-8 byte order. The earliest tied label wins a mode tie. The
+  first sorted label is the omitted reference. `separate` adds
+  a final missing indicator only when training includes missing values in that column.
+* `unknown` defaults to `error`. This includes a new null under `separate`.
+  Set `unknown` to `baseline` at training to map unseen categories to the reference.
+  All-missing features and categories with fewer than two effective levels fail.
+* The `rules` array follows raw column order. `inner.columns` stores JSON tuple
+  strings such as `["age"]`, `["city","B"]` and `["city",null]`. The inner v2
+  model optionally standardizes all encoded columns, including indicators. Use
+  trusted artifacts only. Raw category labels are stored in clear text.
+* The same eight algorithms and target rules as named training apply. For categorical
+  polynomial regression above degree one, supply positive `lambda` because powers of
+  binary indicators are redundant. Dense encoding accepts up to 1,024 input and
+  1,024 encoded features and 10 million encoded cells per batch before polynomial
+  expansion. Polynomial expansion also has a 1,024-feature limit. Use bounded batches.
+
 ## Named features and preprocessing (source build)
 
 `ml_train_named(algorithm, training_json)` returns a self-contained v2 JSON string.

@@ -145,3 +145,64 @@ with tempfile.TemporaryDirectory() as tmp:
     for (x, y), actual in zip(probe, json.loads(values)['predictions'], strict=True):
         if not math.isclose(actual, 2*x + 3*y - 4, abs_tol=1e-10, rel_tol=0):
             raise ValueError(('raw units', x, y, actual))
+
+
+# A fresh read-only process scores raw, reordered rows. Compare with an
+# independently encoded numeric training set, including string "null" vs null.
+with tempfile.TemporaryDirectory() as tmp:
+    db = Path(tmp) / 'mixed.db'
+    columns = ['收入', "city's name"]
+    raw = [[x, g] for x, g in zip([1, 2, 3, 4, None, 6, 7, 8, 12, 15, 16, 90],
+                                   ['B', 'A', 'null', None] * 3, strict=True)]
+    query = [[None, None], ['B', 13], ['null', 3], ['A', None]]
+    batch = literal(dict(columns=columns[::-1], rows=query))
+    for method, category in [('median', 'mode'), ('mean', 'separate')]:
+        fill = getattr(statistics, method)(x for x, _ in raw if x is not None)
+
+        def encode(x, g):
+            return [fill if x is None else x, int(g == 'B'), int(g == 'null')] + (
+                [int(g is None)] if category == 'separate' else [])
+
+        encoded = [encode(x, g) for x, g in raw]
+        numeric = [str(i) for i in range(len(encoded[0]))]
+        reference = literal(dict(columns=numeric, rows=[encode(x, g) for g, x in query]))
+        for name in sorted(portable):
+            target = [] if name == 'pca' else [0]*6 + [1]*6
+            if name == 'logistic_regression':
+                target = ['否']*6 + ['是']*6
+            params = {'lambda': 1} if name in ('ridge_regression', 'polynomial_regression') else {}
+            options = dict(standardize=True, params=params, target=target)
+            data = dict(columns=columns, categorical=columns[1:], rows=raw,
+                        numeric_fill=method, category_fill=category, **options)
+            manual = dict(columns=numeric, rows=encoded, **options)
+            expected = run(f"SELECT ml_predict_named(ml_train_named('{name}',"
+                           f"{literal(manual)}),{reference});")
+            run(f"CREATE OR REPLACE TABLE fitted AS SELECT ml_train_mixed('{name}',"
+                f"{literal(data)}) m; SELECT count(*) FROM fitted;", db)
+            actual = run(f"SELECT ml_predict_mixed(m,{batch}) FROM fitted;", db, readonly=True)
+            if json.loads(actual) != json.loads(expected):
+                raise ValueError((name, method, actual, expected))
+            print(name, 'mixed', method, category)
+    unseen = literal(dict(columns=columns, rows=[[None, 'new']]))
+    run(f"SELECT ml_predict_mixed(m,{unseen}) FROM fitted;", db, 'unknown category', readonly=True)
+    fallback = dict(data, unknown='baseline')
+    baseline = literal(dict(columns=columns, rows=[[None, 'A']]))
+    same = run(f"WITH t AS (SELECT ml_train_mixed('robust',{literal(fallback)}) m) "
+               f"SELECT ml_predict_mixed(m,{unseen}) = ml_predict_mixed(m,{baseline}) FROM t;")
+    if same != 'true':
+        raise ValueError('baseline fallback')
+    obj = json.loads(run('SELECT m FROM fitted;', db, readonly=True))
+    obj['rules'][1]['levels'].reverse()
+    run(f"SELECT ml_predict_mixed({literal(obj)},{batch});", reject='invalid levels')
+    for bad, reason in [([[None, 'A']], 'all missing'), ([[1, 'A']], 'constant category'),
+                        ([[1, 1]], 'expected string'), ([['1', 'A']], 'expected number'),
+                        ([[1]], 'invalid training rows'),
+                        ([[i, str(i)] for i in range(1026)], 'exceeds 1024')]:
+        run(f"SELECT ml_train_mixed('robust',{literal(dict(data, rows=bad))});", reject=reason)
+    clean = dict(data, rows=[[1, 'B'], [3, 'A'], [5, 'A'], [8, 'B']], target=[1, 3, 5, 8])
+    fit = f"ml_train_mixed('linear_regression',{literal(clean)})"
+    run(f"SELECT ml_predict_mixed({fit},{batch});", reject='unknown category')
+    corrupt = json.loads(run(f"SELECT {fit};"))
+    corrupt['inner']['columns'].reverse()
+    run(f"SELECT ml_predict_mixed({literal(corrupt)},{baseline});", reject='inconsistent encoded')
+    run(f"SELECT ml_train_mixed('polynomial_regression',{literal(clean)});", reject='positive lambda')
