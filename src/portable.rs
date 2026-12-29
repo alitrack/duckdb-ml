@@ -1,4 +1,5 @@
 //! Versioned, data-only scoring artifacts. Never deserialize user-provided native blobs.
+pub(crate) mod multi;
 pub(crate) mod trees;
 use crate::model::{
     global_registry, lasso::LassoModel, linear::LinearModel, logistic::LogisticModel,
@@ -23,6 +24,9 @@ struct Artifact {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Payload {
+    Multiclass {
+        classifier: multi::Classifier,
+    },
     Trees {
         ensemble: trees::Ensemble,
     },
@@ -109,6 +113,7 @@ impl Artifact {
             return Err("unsupported model version".into());
         }
         match &self.model {
+            Payload::Multiclass { classifier } => classifier.validate()?,
             Payload::Trees { ensemble } => ensemble.validate()?,
             Payload::Pca { projection } if !projection.valid_shape() => {
                 return Err("invalid PCA dimensions or ratios".into())
@@ -149,6 +154,9 @@ impl Artifact {
     }
     fn score_rows(self, x: Vec<Vec<f64>>, probability_only: bool) -> Res<String> {
         self.validate()?;
+        if let Payload::Multiclass { classifier } = &self.model {
+            return classifier.score(&x);
+        }
         if let Payload::Trees { ensemble } = &self.model {
             return ensemble.score(&x, probability_only);
         }
@@ -270,6 +278,8 @@ scalar!(Saved, 2, saved);
 mod binary;
 use binary::evaluate;
 scalar!(BinaryEval, 1, evaluate);
+use multi::evaluation::evaluate_multi;
+scalar!(MulticlassEval, 1, evaluate_multi);
 mod named;
 use named::mixed::resampling::resample;
 scalar!(Resample, 2, resample);

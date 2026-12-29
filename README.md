@@ -103,6 +103,38 @@ SELECT ml_binary_eval('{
 * The full JSON request and response must fit in memory. One sort serves both
   curves and calibration. Output grows with the number of distinct probabilities.
 
+## Portable multiclass models (source build)
+
+Use `multilogistic`, `rf_multiclass` or `xgboost_multiclass` with
+`ml_train_named` / `ml_train_mixed` and the matching prediction function.
+The JSON artifact stores the sorted class list and fitted weights or trees.
+Use 3–256 distinct nonempty strings or integers in ±(2^53−1), all of one type.
+Prediction returns `predictions`, `classes` and one `probabilities` row per input.
+Column j always corresponds to `classes[j]`. Forests report tree vote fractions.
+The other models use softmax. The built-in GBDT allows up to 10,000 trees
+across all classes. This API does not import external XGBoost or R models.
+
+```sql
+SELECT ml_multiclass_eval('{
+  "classes":["z","a","m"], "target":["a","m","z","a","a","m"],
+  "probabilities":[[0.5,0.5,0],[0.1,0.8,0.1],[1,0,0],
+                   [0.2,0.7,0.1],[0.1,0.9,0],[0.5,0.5,0]]
+}');
+```
+
+Supply probability columns in the declared order. The first maximum wins.
+Each row must sum to one within 1e-9. The confusion matrix uses true rows
+and predicted columns. Undefined precision, recall and F1 count as zero
+in all summaries. Undefined kappa or per-class OvR AUC returns null, as
+does macro AUC if any class lacks positives or negatives. Tied scores earn
+half credit for AUC. `clipped` counts true-class probabilities floored to
+f64 epsilon for natural-log loss.
+
+For `ml_resample`, each non-null score is a probability vector in `classes`
+order. Limits are 10 million rows × repeats × classes and 5 million
+folds × repeats × classes². Run `python3 scripts/test_multiclass.py duckdb
+/path/to/ml.duckdb_extension --sklearn` for the optional reference check.
+
 ## Resampling mixed features (source build)
 
 ```sql
@@ -115,8 +147,8 @@ SELECT ml_resample('tree_classifier', '{
 }')->'runs' AS validation_runs;
 ```
 
-`data` follows `ml_train_mixed`. All nine portable regressors and four binary
-classifiers are supported. Each fit learns imputation, levels and scaling on its
+`data` follows `ml_train_mixed`. All nine portable regressors, four binary
+classifiers and three multiclass classifiers are supported. Each fit learns imputation, levels and scaling on its
 training rows alone. Unseen levels fail by default. Use `unknown: "baseline"`
 inside `data` to opt into reference-level coding. A failed fold aborts the request.
 Use independent rows. These splits do not isolate groups or preserve time order.
@@ -124,7 +156,7 @@ Use independent rows. These splits do not isolate groups or preserve time order.
 * `seed` is a required unsigned 64-bit integer. Keep row order and the build fixed
   to reproduce shuffles and forest sampling. `repeats` defaults to 1 (range 1–100).
   Limits are 500 fits and 1,000,000 input rows summed over repeats per request.
-* K-fold shuffles rows and balances fold sizes. Binary classification stratifies
+* K-fold shuffles rows and balances fold sizes. Classification stratifies
   by class, with at least `k` rows per class. Regression requires at least `k` rows.
   Choose `k` from 2 through 100. For random test splits use
   `"split":{"method":"holdout","test_fraction":0.25}` instead. Round test size

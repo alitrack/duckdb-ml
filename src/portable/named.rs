@@ -124,7 +124,9 @@ fn fit(algo: &str, training: Training) -> Res<Named> {
         "decision_tree" | "tree_classifier" => {
             &["max_depth", "min_samples_leaf", "min_samples_split"]
         }
-        "random_forest" | "rf_classifier" => &[
+        "multilogistic" => &["lr", "max_epochs"],
+        "xgboost_multiclass" => &["max_depth", "n_estimators", "learning_rate"],
+        "random_forest" | "rf_classifier" | "rf_multiclass" => &[
             "max_depth",
             "min_samples_leaf",
             "min_samples_split",
@@ -149,7 +151,7 @@ fn fit(algo: &str, training: Training) -> Res<Named> {
         }
         let valid = match key.as_str() {
             "degree" => v.fract() == 0. && (1.0..=32.0).contains(&v),
-            "epochs" | "max_iter" | "max_iters" => {
+            "epochs" | "max_epochs" | "max_iter" | "max_iters" => {
                 v.fract() == 0. && (1.0..=1_000_000.0).contains(&v)
             }
             "lambda" | "alpha" => v >= 0.,
@@ -168,7 +170,13 @@ fn fit(algo: &str, training: Training) -> Res<Named> {
     }
     if !matches!(
         algo,
-        "logistic_regression" | "tree_classifier" | "rf_classifier" | "xgboost_binary"
+        "multilogistic"
+            | "rf_multiclass"
+            | "xgboost_multiclass"
+            | "logistic_regression"
+            | "tree_classifier"
+            | "rf_classifier"
+            | "xgboost_binary"
     ) && target.iter().any(|v| !v.is_number())
     {
         return Err("numeric target required".into());
@@ -179,6 +187,15 @@ fn fit(algo: &str, training: Training) -> Res<Named> {
         Transform::Identity {}
     };
     preprocessing.apply(&mut rows, columns.len())?;
+    if super::multi::supported(algo) {
+        let classifier = super::multi::Classifier::fit(algo, &rows, &target, &params)?;
+        return Ok(Named {
+            version: 2,
+            columns,
+            preprocessing,
+            model: Payload::Multiclass { classifier },
+        });
+    }
     let registry = ModelRegistry::new(1);
     train_in_registry(
         &registry,
@@ -216,6 +233,7 @@ fn predict(named: Named, batch: Batch) -> Res<String> {
     schema(&columns)?;
     let names = schema(&batch.columns)?;
     let expected = match &model {
+        Payload::Multiclass { classifier } => classifier.n_features,
         Payload::Trees { ensemble } => ensemble.n_features,
         Payload::Pca { projection } => projection.n_features(),
         Payload::Regression { n_features, .. } => *n_features,

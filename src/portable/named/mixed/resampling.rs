@@ -1,5 +1,6 @@
 //! Each split fits a fresh mixed pipeline. No full-data preprocessing or registry entries.
 use super::{fit_mixed, score_mixed, Input, Raw, Res};
+use crate::portable::multi;
 use rand::{rngs::StdRng, seq::SliceRandom, RngCore, SeedableRng};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -78,12 +79,12 @@ impl Split {
         }
     }
     // Rotate the remainder between strata so total fold sizes also differ by at most one.
-    fn assign(self, y: &[f64], binary: bool, rng: &mut StdRng) -> Res<Vec<Option<usize>>> {
+    fn assign(self, y: &[f64], strata: usize, rng: &mut StdRng) -> Res<Vec<Option<usize>>> {
         let mut out = vec![None; y.len()];
         let mut offset = 0;
-        for class in 0..=usize::from(binary) {
+        for class in 0..strata {
             let mut ids: Vec<_> = (0..y.len())
-                .filter(|&i| !binary || y[i] == class as f64)
+                .filter(|&i| strata == 1 || y[i] == class as f64)
                 .collect();
             ids.shuffle(rng);
             match self {
@@ -154,7 +155,7 @@ fn fit_fold(
     test: &[usize],
     seed: u64,
     classes: Option<&Value>,
-) -> Res<Vec<f64>> {
+) -> Res<Vec<Value>> {
     let rows = |ids: &[usize]| ids.iter().map(|&i| d.rows[i].clone()).collect();
     let input = Input {
         columns: d.columns.clone(),
@@ -179,12 +180,16 @@ fn fit_fold(
         if output["classes"] != *c {
             return Err("inconsistent class order".into());
         }
-        "positive_probability"
+        if multi::supported(algo) {
+            "probabilities"
+        } else {
+            "positive_probability"
+        }
     } else {
         "predictions"
     };
-    let values: Vec<f64> = serde_json::from_value(output[key].clone())?;
-    if values.len() != test.len() || values.iter().any(|v| !v.is_finite()) {
+    let values: Vec<Value> = serde_json::from_value(output[key].clone())?;
+    if values.len() != test.len() {
         return Err("invalid validation predictions".into());
     }
     Ok(values)
@@ -205,12 +210,45 @@ pub(in crate::portable) fn resample(algo: &str, input: &str) -> Res<String> {
     if !(1..=100).contains(&repeats) || repeats * k > 500 || n > 1_000_000 / repeats {
         return Err("limits: 1..100 repeats, 500 fits and 1000000 rows across repeats".into());
     }
-    let (y, classes) = targets(algo, &data.target)?;
-    let binary = classes.is_some();
+    let multi = multi::supported(algo);
+    let (y, classes) = if multi {
+        let (c, y) = multi::encode(&data.target)?;
+        if n * repeats > 10_000_000 / c.len() || repeats * k * c.len().pow(2) > 5_000_000 {
+            return Err("multiclass output exceeds probability or confusion matrix limit".into());
+        }
+        (y, Some(Value::Array(c)))
+    } else {
+        targets(algo, &data.target)?
+    };
+    let strata = classes
+        .as_ref()
+        .and_then(Value::as_array)
+        .map_or(1, Vec::len);
+    let evaluate = |ids: &[usize], pred: &[Value]| -> Res<Value> {
+        if multi {
+            let labels: Vec<_> = ids.iter().map(|&i| data.target[i].clone()).collect();
+            let rows: Vec<Vec<f64>> = serde_json::from_value(json!(pred))?;
+            return multi::evaluation::evaluate(
+                classes
+                    .as_ref()
+                    .and_then(Value::as_array)
+                    .ok_or("missing classes")?,
+                &labels,
+                &rows,
+            );
+        }
+        let truth: Vec<_> = ids.iter().map(|&i| y[i]).collect();
+        let values = pred
+            .iter()
+            .map(|v| v.as_f64().ok_or("invalid scalar score"))
+            .collect::<Result<Vec<_>, _>>()?;
+        metrics(&truth, &values, classes.is_some())
+    };
+    let stratified = classes.is_some();
     let mut rng = StdRng::seed_from_u64(seed);
     let mut runs = Vec::new();
     for repeat in 0..repeats {
-        let assignment = split.assign(&y, binary, &mut rng)?;
+        let assignment = split.assign(&y, strata, &mut rng)?;
         let mut scores = vec![None; n];
         let mut folds = Vec::new();
         for f in 0..k {
@@ -218,11 +256,13 @@ pub(in crate::portable) fn resample(algo: &str, input: &str) -> Res<String> {
             let model_seed = rng.next_u64();
             let pred = fit_fold(algo, &data, &train, &test, model_seed, classes.as_ref())
                 .map_err(|e| format!("repeat {repeat} fold {f}: {e}"))?;
-            let truth: Vec<_> = test.iter().map(|&i| y[i]).collect();
-            for (&i, &v) in test.iter().zip(&pred) {
+            let evaluation = evaluate(&test, &pred)?;
+            for (&i, v) in test.iter().zip(pred) {
                 scores[i] = Some(v);
             }
-            folds.push(json!({"fold":f,"train_n":train.len(),"test_n":test.len(),"evaluation":metrics(&truth,&pred,binary)?}));
+            folds.push(
+                json!({"fold":f,"train_n":train.len(),"test_n":test.len(),"evaluation":evaluation}),
+            );
         }
         if scores
             .iter()
@@ -231,14 +271,15 @@ pub(in crate::portable) fn resample(algo: &str, input: &str) -> Res<String> {
         {
             return Err("incomplete validation coverage".into());
         }
-        let (truth, pred): (Vec<_>, Vec<_>) = y
+        let (ids, pred): (Vec<_>, Vec<_>) = scores
             .iter()
-            .zip(&scores)
-            .filter_map(|(&a, &b)| b.map(|v| (a, v)))
+            .enumerate()
+            .filter_map(|(i, v)| v.clone().map(|x| (i, x)))
             .unzip();
-        runs.push(json!({"repeat":repeat,"fold_id":assignment,"scores":scores,"folds":folds,"evaluation":metrics(&truth,&pred,binary)?}));
+        let evaluation = evaluate(&ids, &pred)?;
+        runs.push(json!({"repeat":repeat,"fold_id":assignment,"scores":scores,"folds":folds,"evaluation":evaluation}));
     }
-    Ok(json!({"algorithm":algo,"seed":seed,"classes":classes,"stratified":binary,"score_kind":if binary{"positive_probability"}else{"prediction"},"runs":runs}).to_string())
+    Ok(json!({"algorithm":algo,"seed":seed,"classes":classes,"stratified":stratified,"score_kind":if multi{"probabilities"}else if stratified{"positive_probability"}else{"prediction"},"runs":runs}).to_string())
 }
 #[cfg(test)]
 mod tests {
@@ -251,7 +292,7 @@ mod tests {
                 for pos in k..=2 * k {
                     let mut y = vec![0.; neg];
                     y.resize(neg + pos, 1.);
-                    let ids = Split::Kfold { k }.assign(&y, true, &mut rng)?;
+                    let ids = Split::Kfold { k }.assign(&y, 2, &mut rng)?;
                     for group in [&ids[..], &ids[..neg], &ids[neg..]] {
                         let mut counts = vec![0; k];
                         for id in group {
