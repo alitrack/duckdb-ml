@@ -531,8 +531,15 @@ pub fn train(
             })
         }
         Algorithm::PCA => {
-            let k = params.get("k").copied().unwrap_or(2.0) as usize;
-            let model = crate::model::pca::PcaModel::fit(x, k);
+            let k = match (params.get("k"), params.get("n_components")) {
+                (Some(a), Some(b)) if a != b => return Err("PCA k and n_components disagree".into()),
+                (Some(v), _) | (_, Some(v)) => *v,
+                _ => x.first().map_or(0, |row| row.len().min(2)) as f64,
+            };
+            if k.fract() != 0.0 || k < 1.0 {
+                return Err("PCA k must be a positive integer".into());
+            }
+            let model = crate::model::pca::PcaModel::fit(x, k as usize)?;
             let blob = model.to_bytes();
             Ok(TrainingResult {
                 coefficients: vec![],

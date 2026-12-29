@@ -122,6 +122,27 @@ SELECT ml_cross_validate('linear_regression',
 > `INSTALL stats_duck; LOAD stats_duck;` — it composes cleanly with `ml_*`
 > functions in the same query.
 
+## PCA projections (source build)
+
+```sql
+SELECT ml_train_model('axes', 'pca', '[]',
+    '[[2,0],[-2,0],[0,1],[0,-1]]', '{"k":2}');
+SELECT ml_pca_output('axes', '[[2,0],[0,1]]')::JSON;
+```
+
+`ml_pca_output(model, rows_json)` returns JSON text containing `center` (feature means),
+`loadings` (one unit vector per component, the transpose of R's `prcomp` rotation),
+`explained_variance_ratio` (relative to all components, here 0.8 and 0.2) and
+`scores` (one row per input, in order). Pass `[]` for metadata only. Supply the
+same feature order and preprocessing at inference. `ml_predict` still returns PC1.
+
+New fits use centered, unscaled thin SVD. Standardize externally if needed.
+Use `k` or `n_components` in 1..min(rows, columns), default min(2, columns).
+At least two rows and nonzero total variance are required. The previous power
+iteration could miss directions or stop early. Existing stored vectors are read
+unchanged. Refit to correct old fits. Signs may flip and tied axes may rotate.
+The Rust `PcaModel::fit` helper now returns a `Result`.
+
 ## DBSCAN Clustering
 
 Density-based clustering with noise detection, powered by

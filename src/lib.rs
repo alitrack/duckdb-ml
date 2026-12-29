@@ -14,6 +14,7 @@ pub mod storage;
 pub mod train;
 
 mod api;
+mod pca_output;
 
 use duckdb::{duckdb_entrypoint_c_api, Connection, Result};
 use std::error::Error;
@@ -48,6 +49,7 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     // Table-function params can't contain subqueries; scalar params can.
     con.register_scalar_function::<scalar::TrainModelFn>("ml_train_model")?;
     con.register_scalar_function::<scalar::PredictBatchValueFn>("ml_predict_batch_value")?;
+    con.register_scalar_function::<pca_output::PcaOutputFn>("ml_pca_output")?;
     con.register_scalar_function::<scalar::OlsFn>("ml_ols")?;
 
     // v0.14: embedding capability (AD-001)

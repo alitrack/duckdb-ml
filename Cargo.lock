@@ -954,6 +954,7 @@ dependencies = [
  "linfa-clustering",
  "linfa-svm",
  "log",
+ "nalgebra",
  "ndarray 0.16.1",
  "ort",
  "serde",

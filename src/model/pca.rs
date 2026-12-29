@@ -1,6 +1,4 @@
-//! PCA (Principal Component Analysis) — dimensionality reduction via covariance eigendecomposition.
-//!
-//! Uses power iteration to extract top-k principal components.
+//! Centered, unscaled PCA via thin SVD.
 
 #[derive(Debug, Clone)]
 pub struct PcaModel {
@@ -14,69 +12,72 @@ pub struct PcaModel {
 
 impl PcaModel {
     /// Fit PCA to data, extracting top-k components.
-    pub fn fit(x: &[Vec<f64>], k: usize) -> Self {
-        let n_samples = x.len();
-        let n_features = x[0].len();
-
-        // 1. Center the data
-        let mut mean = vec![0.0_f64; n_features];
+    pub fn fit(x: &[Vec<f64>], k: usize) -> Result<Self, &'static str> {
+        let n = x.len();
+        let d = x.first().map_or(0, Vec::len);
+        if n < 2
+            || d == 0
+            || x.iter()
+                .any(|r| r.len() != d || r.iter().any(|v| !v.is_finite()))
+        {
+            return Err("PCA requires at least two finite, equally wide, nonempty rows");
+        }
+        if k == 0 || k > n.min(d) {
+            return Err("PCA k must be in 1..=min(rows, columns)");
+        }
+        let mut mean = vec![0.; d];
         for row in x {
-            for j in 0..n_features {
-                mean[j] += row[j];
+            for (m, v) in mean.iter_mut().zip(row) {
+                *m += v;
             }
         }
-        for v in mean.iter_mut() {
-            *v /= n_samples as f64;
+        for m in &mut mean {
+            *m /= n as f64;
         }
-
-        // 2. Build covariance matrix (n_features × n_features, symmetric)
-        let mut cov = vec![0.0_f64; n_features * n_features];
-        for row in x {
-            for j in 0..n_features {
-                let dj = row[j] - mean[j];
-                for l in 0..n_features {
-                    cov[j * n_features + l] += dj * (row[l] - mean[l]);
-                }
-            }
+        let centered = nalgebra::DMatrix::from_fn(n, d, |i, j| x[i][j] - mean[j]);
+        if !centered.iter().all(|v| v.is_finite()) || x.iter().all(|r| r == &x[0]) {
+            return Err("PCA requires finite centered data with nonzero variance");
         }
-        for v in cov.iter_mut() {
-            *v /= n_samples as f64;
+        let svd = nalgebra::linalg::SVD::try_new(centered, false, true, f64::EPSILON * 5., 10000)
+            .ok_or("PCA SVD did not converge")?;
+        let vt = svd.v_t.ok_or("PCA missing right singular vectors")?;
+        let total = svd.singular_values.norm_squared();
+        if !total.is_finite() || total <= 0. || !vt.iter().all(|v| v.is_finite()) {
+            return Err("PCA invalid variance or loadings");
         }
-
-        // 3. Power iteration for top-k eigenvectors
-        let total_variance: f64 = (0..n_features).map(|i| cov[i * n_features + i]).sum();
-
-        let mut components = Vec::with_capacity(k);
-        let mut explained = Vec::with_capacity(k);
-
-        for comp in 0..k {
-            let v = power_iteration(&cov, n_features, &components);
-            let ev = rayleigh_quotient(&cov, n_features, &v);
-            components.push(v.clone());
-            let ratio = if total_variance > 0.0 {
-                ev / total_variance
-            } else {
-                0.0
-            };
-            explained.push(ratio);
-
-            // Deflate: subtract component from covariance
-            for j in 0..n_features {
-                for l in 0..n_features {
-                    cov[j * n_features + l] -= ev * v[j] * v[l];
-                }
-            }
-
-            if comp > 0 && explained[comp] < 0.001 * explained[0] {
-                break;
-            }
-        }
-
-        Self {
+        let components = vt
+            .row_iter()
+            .take(k)
+            .map(|r| r.iter().copied().collect())
+            .collect();
+        let explained_variance_ratio = svd
+            .singular_values
+            .iter()
+            .take(k)
+            .map(|v| v * v / total)
+            .collect();
+        Ok(Self {
             mean,
             components,
-            explained_variance_ratio: explained,
+            explained_variance_ratio,
+        })
+    }
+
+    pub fn output(&self, rows: &[Vec<f64>]) -> Result<String, Box<dyn std::error::Error>> {
+        let mut scores = Vec::with_capacity(rows.len());
+        for row in rows {
+            if row.len() != self.n_features() {
+                return Err("PCA feature count mismatch".into());
+            }
+            let score = self.transform(row);
+            if !score.iter().all(|v| v.is_finite()) {
+                return Err("non-finite PCA score".into());
+            }
+            scores.push(score);
         }
+        Ok(serde_json::to_string(
+            &serde_json::json!({"center":self.mean,"loadings":self.components,"explained_variance_ratio":self.explained_variance_ratio,"scores":scores}),
+        )?)
     }
 
     /// Transform data to k-dimensional PCA space.
@@ -143,8 +144,11 @@ impl PcaModel {
         }
         let nf = u32::from_le_bytes(data[0..4].try_into().ok()?) as usize;
         let nc = u32::from_le_bytes(data[4..8].try_into().ok()?) as usize;
-        let expected = 8 + nf * 8 + nc * nf * 8 + nc * 8;
-        if data.len() < expected {
+        let expected = nf
+            .checked_add(1)?
+            .checked_mul(nc.checked_add(1)?)?
+            .checked_mul(8)?;
+        if nf == 0 || nc == 0 || data.len() < expected {
             return None;
         }
 
@@ -174,62 +178,19 @@ impl PcaModel {
             pos += 8;
         }
 
+        if !mean
+            .iter()
+            .chain(components.iter().flatten())
+            .chain(&evr)
+            .all(|v| v.is_finite())
+        {
+            return None;
+        }
         Some(Self {
             mean,
             components,
             explained_variance_ratio: evr,
         })
-    }
-}
-
-/// Power iteration: find dominant eigenvector of a symmetric matrix
-fn power_iteration(a: &[f64], n: usize, existing: &[Vec<f64>]) -> Vec<f64> {
-    let mut v = vec![1.0 / (n as f64).sqrt(); n];
-
-    for _ in 0..50 {
-        // Orthogonalize against existing eigenvectors
-        for ev in existing {
-            let dot: f64 = v.iter().zip(ev.iter()).map(|(&a, &b)| a * b).sum();
-            for (vi, &ei) in v.iter_mut().zip(ev.iter()) {
-                *vi -= dot * ei;
-            }
-        }
-
-        // Matrix-vector multiply: w = A @ v
-        let mut w = vec![0.0; n];
-        for i in 0..n {
-            for j in 0..n {
-                w[i] += a[i * n + j] * v[j];
-            }
-        }
-
-        // Normalize
-        let norm: f64 = w.iter().map(|&x| x * x).sum::<f64>().sqrt();
-        if norm < 1e-14 {
-            break;
-        }
-        for (vi, &wi) in v.iter_mut().zip(w.iter()) {
-            *vi = wi / norm;
-        }
-    }
-
-    v
-}
-
-/// Rayleigh quotient: v^T A v / v^T v (≈ eigenvalue)
-fn rayleigh_quotient(a: &[f64], n: usize, v: &[f64]) -> f64 {
-    let mut av = vec![0.0; n];
-    for i in 0..n {
-        for j in 0..n {
-            av[i] += a[i * n + j] * v[j];
-        }
-    }
-    let numer: f64 = v.iter().zip(av.iter()).map(|(&a, &b)| a * b).sum();
-    let denom: f64 = v.iter().map(|&x| x * x).sum();
-    if denom > 1e-14 {
-        numer / denom
-    } else {
-        0.0
     }
 }
 
@@ -245,6 +206,12 @@ pub struct PcaMlModel {
 impl MlModel for PcaMlModel {
     /// Returns the first principal component score (use transform() for full projection)
     fn predict(&self, features: &[f64]) -> Result<f64, ModelError> {
+        if features.len() != self.inner.n_features() {
+            return Err(ModelError::FeatureCountMismatch {
+                expected: self.inner.n_features(),
+                got: features.len(),
+            });
+        }
         Ok(self.inner.score(features))
     }
 
@@ -296,7 +263,7 @@ mod tests {
             vec![4.0, 8.0],
             vec![5.0, 10.0],
         ];
-        let pca = PcaModel::fit(&x, 2);
+        let pca = PcaModel::fit(&x, 2).unwrap();
         assert_eq!(pca.n_components(), 2);
         assert!(pca.explained_variance_ratio[0] > 0.9);
 
@@ -318,7 +285,7 @@ mod tests {
             vec![5.0, 6.0],
             vec![7.0, 8.0],
         ];
-        let pca = PcaModel::fit(&x, 1);
+        let pca = PcaModel::fit(&x, 1).unwrap();
         let bytes = pca.to_bytes();
         let recovered = PcaModel::from_bytes(&bytes).unwrap();
         assert_eq!(recovered.n_components(), 1);
@@ -337,7 +304,7 @@ mod tests {
             vec![5.0, 6.0],
             vec![7.0, 8.0],
         ];
-        let inner = PcaModel::fit(&x, 1);
+        let inner = PcaModel::fit(&x, 1).unwrap();
         let model = PcaMlModel {
             metadata: ModelMetadata {
                 algorithm: Algorithm::PCA,
@@ -359,5 +326,19 @@ mod tests {
         let orig = model.predict(&[4.0, 5.0]).unwrap();
         let recv = recovered.predict(&[4.0, 5.0]).unwrap();
         assert!((orig - recv).abs() < 0.01);
+    }
+
+    #[test]
+    fn negative_correlation_and_full_output() {
+        let x = vec![vec![1., -1.], vec![-1., 1.], vec![2., -2.], vec![-2., 2.]];
+        let m = PcaModel::fit(&x, 2).unwrap();
+        assert!((m.score(&x[0]).abs() - 2f64.sqrt()).abs() < 1e-12);
+        let j: serde_json::Value = serde_json::from_str(&m.output(&x).unwrap()).unwrap();
+        assert_eq!(j["scores"].as_array().unwrap().len(), 4);
+        assert_eq!(j["loadings"][1].as_array().unwrap().len(), 2);
+        assert!(m.output(&[vec![1.]]).is_err());
+        assert!(PcaModel::fit(&x, 3).is_err());
+        assert!(PcaModel::fit(&[vec![1.], vec![1.]], 1).is_err());
+        assert!(PcaModel::from_bytes(&[255; 8]).is_none());
     }
 }
