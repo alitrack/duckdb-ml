@@ -122,6 +122,44 @@ SELECT ml_cross_validate('linear_regression',
 > `INSTALL stats_duck; LOAD stats_duck;` — it composes cleanly with `ml_*`
 > functions in the same query.
 
+## Binary logistic inference (source build)
+
+`ml_logit_summary(request_json)` fits an unpenalized Bernoulli model with an
+intercept and a logit link. Supply independent observations with both numeric
+outcomes 0 and 1. `fitted` gives the probability of 1 in input order. This query
+returns a JSON string and leaves the prediction registry untouched.
+
+```sql
+SELECT ml_logit_summary('{
+  "columns":["exposed"], "rows":[[0],[0],[0],[0],[1],[1],[1],[1]],
+  "target":[0,0,0,1,0,1,1,1]
+}') AS report;
+```
+
+The exposed group has three events out of four, the other group one out of four.
+The estimated odds ratio is 9, with a wide 95% Wald interval of about 0.37 to 221.
+These eight observations illustrate the API. Wald inference is asymptotic and can
+be unreliable for small samples or sparse events.
+
+* Use the same predictor names, `categorical` declarations and explicit missing
+  value policies as OLS below. No target imputation, weights or regularization.
+  Inference treats imputed predictors as observed. `term` uses the OLS convention.
+* Each term includes `estimate`, `std_error`, `z_statistic`, `wald_chi2`, two-sided
+  `p_value`, `conf_low` and `conf_high` on the coefficient scale. `odds_ratio`,
+  `or_low` and `or_high` exponentiate those estimates and 95% Wald limits. For
+  the intercept they describe baseline odds at zero numeric inputs.
+* The report includes event count, degrees of freedom, log likelihood, null log
+  likelihood, deviance, null deviance, AIC, BIC, McFadden pseudo-R² and the
+  likelihood-ratio test against the intercept-only fit (`lr_chi2`, `lr_p_value`).
+* The solver uses damped Newton steps and a weighted SVD. It recomputes standard
+  errors at the returned probabilities. It requires small score and step, positive
+  residual degrees of freedom, a weighted design condition number below 1e8 and
+  numerical evidence of class overlap. The query fails after 80 iterations or on
+  unstable estimates, including unrepresentable odds intervals. The overlap check
+  can also reject extreme finite fits. A failure alone cannot diagnose separation.
+* This analysis refits raw data independently of the gradient-descent prediction
+  trainer. It does not attach inference to saved weights or change existing models.
+
 ## OLS inference (source build)
 
 `ml_ols_summary(request_json)` fits ordinary least squares with an intercept and

@@ -1,95 +1,30 @@
 //! Classical OLS inference on raw units. No registry or saved-model mutations.
-use super::{prepare, Category, Input, Numeric, Res, Unknown};
+use super::{
+    design::{center, design, Design},
+    Res,
+};
 use crate::train::iv::t_two_sided;
-use nalgebra::{DMatrix, DVector};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use statrs::{
     distribution::{ContinuousCDF, StudentsT},
     function::beta::beta_reg,
 };
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    columns: Vec<String>,
-    rows: Vec<Vec<Value>>,
-    target: Vec<f64>,
-    #[serde(default)]
-    categorical: Vec<String>,
-    numeric_fill: Option<Numeric>,
-    category_fill: Option<Category>,
-}
-
-// Center differences from an observed value first, to retain small variations.
-fn center(v: &mut DVector<f64>) -> Res<f64> {
-    let offset = v[0];
-    v.add_scalar_mut(-offset);
-    let delta = v.mean();
-    v.add_scalar_mut(-delta);
-    let mean = offset + delta;
-    if !mean.is_finite() || !v.norm_squared().is_normal() {
-        return Err("constant or out-of-range column".into());
-    }
-    Ok(mean)
-}
-
 pub(in crate::portable) fn ols_summary(json: &str, _: &str) -> Res<String> {
-    let r: Request = serde_json::from_str(json)?;
-    let n = r.rows.len();
-    if n != r.target.len() {
-        return Err("target length mismatch".into());
-    }
-    let mut missing = 0usize;
-    let categories: std::collections::HashSet<_> = r.categorical.iter().collect();
-    for row in &r.rows {
-        if row.len() != r.columns.len() {
-            return Err("invalid training rows".into());
-        }
-        for (name, v) in r.columns.iter().zip(row) {
-            if v.is_null() {
-                missing += 1;
-                let absent = if categories.contains(name) {
-                    r.category_fill.is_none()
-                } else {
-                    r.numeric_fill.is_none()
-                };
-                if absent {
-                    return Err(format!("explicit fill policy required: {name}").into());
-                }
-            }
-        }
-    }
-    // Defaults can only affect columns without missing values.
-    let input = Input {
-        columns: r.columns,
-        rows: r.rows,
-        categorical: r.categorical,
-        numeric_fill: r.numeric_fill.unwrap_or(Numeric::Mean),
-        category_fill: r.category_fill.unwrap_or(Category::Mode),
-        unknown: Unknown::Error,
-        target: vec![],
-        params: Default::default(),
-        standardize: false,
-    };
-    let (rules, batch) = prepare("linear_regression", &input)?;
-    let p = batch.columns.len();
-    if n <= p + 1 {
-        return Err("positive residual degrees of freedom required".into());
-    }
+    let Design {
+        columns,
+        rules,
+        missing,
+        terms: names,
+        mut y,
+        x,
+        means,
+        scales,
+    } = design(json, "linear_regression")?;
+    let (n, p) = x.shape();
     let df = n - p - 1;
-    let mut y = DVector::from_vec(r.target);
     let y_mean = center(&mut y)?;
     let total = y.norm_squared();
-    let mut x = DMatrix::zeros(n, p);
-    let mut means = DVector::zeros(p);
-    let mut scales = DVector::zeros(p);
-    for j in 0..p {
-        let mut col = DVector::from_iterator(n, batch.rows.iter().map(|row| row[j]));
-        means[j] = center(&mut col)?;
-        scales[j] = col.norm();
-        x.set_column(j, &(col / scales[j]));
-    }
     // Thin SVD of centered unit-norm predictors. Reject unstable fits rather
     // than dropping terms or interpreting a minimum-norm solution as full rank.
     let svd = nalgebra::linalg::SVD::try_new(x.clone(), true, true, 5. * f64::EPSILON, 10000)
@@ -161,7 +96,7 @@ pub(in crate::portable) fn ols_summary(json: &str, _: &str) -> Res<String> {
     for j in 0..p {
         let vif = factors.row(j).norm_squared();
         term(
-            serde_json::from_str(&batch.columns[j])?,
+            serde_json::from_str(&names[j])?,
             slopes[j],
             sigma * vif.sqrt() / scales[j],
             Some(vif.max(1.0)),
@@ -189,7 +124,7 @@ pub(in crate::portable) fn ols_summary(json: &str, _: &str) -> Res<String> {
         "condition_number": condition,
         "fitted": fitted_values.as_slice(),
         "residuals": residual.as_slice(),
-        "columns": input.columns,
+        "columns": columns,
         "rules": rules,
         "missing_cells": missing
     }))?)

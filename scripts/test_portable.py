@@ -259,3 +259,67 @@ for invalid, reason in [
 ]:
     run(f"SELECT ml_ols_summary({literal(invalid)});", reject=reason)
 print('ols reference and rejection tests passed')
+
+
+# R glm(y ~ x + g, family=binomial(), control=glm.control(epsilon=1e-14)).
+# Fill x with median 2 and g with mode A. Recompute the covariance at the final
+# probabilities using solve(crossprod(X, (p*(1-p))*X)), then use qnorm(.975).
+logit_input = dict(columns=['x', 'g'], categorical=['g'], numeric_fill='median', category_fill='mode',
+                   rows=[[i % 5 if i != 7 else None, None if i == 11 else 'AB'[i % 2]]
+                         for i in range(20)],
+                   target=[0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 0, 1, 0, 1, 0, 1, 1])
+logit = json.loads(run(f"SELECT ml_logit_summary({literal(logit_input)});"))
+if (not logit['converged'] or logit['events'] != 10 or logit['missing_cells'] != 2
+        or logit['df_model'] != 2 or logit['df_residual'] != 17
+        or [c['term'] for c in logit['coefficients']] != [[], ['x'], ['g', 'B']]):
+    raise ValueError(logit)
+fields = ('estimate', 'std_error', 'z_statistic', 'p_value', 'wald_chi2', 'conf_low',
+          'conf_high', 'odds_ratio', 'or_low', 'or_high')
+metrics = ('log_likelihood', 'null_log_likelihood', 'deviance', 'null_deviance', 'aic', 'bic',
+           'mcfadden_r_squared', 'lr_chi2', 'lr_p_value')
+values = [c[k] for c in logit['coefficients'] for k in fields]
+values += [logit[k] for k in metrics] + logit['fitted']
+reference = [
+    -1.1250250550349212, 0.9605890737858785, -1.1711824397512318, 0.24152545217373272,
+    1.3716683071816478, -3.0077450435979314, 0.7576949335280889, 0.324644333281343,
+    0.049402954761165255, 2.13335302799613, 0.7128851757361825, 0.39304904695317977,
+    1.8137308340073441, 0.06971917556471484, 3.289619538228976, -0.05747680044984238,
+    1.4832471519222072, 2.0398681547360824, 0.9441437938436473, 4.407233427618625,
+    -0.6754075065875805, 1.0298630983758543, -0.6558226114254719, 0.5119382660143709,
+    0.43010329765692557, -2.693902088411085, 1.3430870752359239, 0.5089489782819705,
+    0.06761657806094579, 3.8308513965434234, -11.737750125898511, -13.862943611198906,
+    23.475500251797023, 27.725887222397812, 29.475500251797023, 32.462697072458994,
+    0.15330030510862058, 4.25038697060079, 0.11940986197841313, 0.24508037752077208,
+    0.25208040290994527, 0.5746247006041583, 0.5837587955534166, 0.8489661906089526,
+    0.14179841761656342, 0.39839912940232725, 0.4074149494254695, 0.7337300371626249,
+    0.7409876359495775, 0.24508037752077208, 0.39839912940232725, 0.5746247006041583,
+    0.5837587955534166, 0.8489661906089526, 0.14179841761656342, 0.39839912940232725,
+    0.4074149494254695, 0.7337300371626249, 0.7409876359495775,
+]
+for idx, (actual, ref) in enumerate(zip(values, reference, strict=True)):
+    if not math.isclose(actual, ref, rel_tol=1e-9, abs_tol=2e-11):
+        raise ValueError((idx, actual, ref))
+
+# Exact separation, tied boundary, and separation involving multiple columns.
+binary = dict(columns=['x'], rows=[[-2], [-1], [1], [2]], target=[0, 0, 1, 1])
+for invalid, reason in [
+    (binary, 'separation'),
+    (dict(binary, rows=[[-2], [0], [0], [2]]), 'separation'),
+    (dict(columns=['a', 'b'], rows=[[-1, 0], [0, -1], [1, -1], [-1, 1], [0, 1], [1, 0]],
+          target=[0, 0, 0, 1, 1, 1]), 'separation'),
+    (dict(binary, target=[0, 0, 0, 0]), 'numeric 0 and 1'),
+    (dict(binary, target=[0, 1, 2, 0]), 'numeric 0 and 1'),
+    (dict(binary, target=[0, 1, 0, 1], columns=['x', 'z'],
+          rows=[[i, 2*i] for i in range(4)]), 'rank deficient'),
+    (dict(logit_input, category_fill=None), 'explicit fill'),
+]:
+    run(f"SELECT ml_logit_summary({literal(invalid)});", reject=reason)
+
+# Large overlapping sample previously stalled at the line search. Verify the
+# intercept score from the returned probabilities, not just the status flag.
+large = json.loads(run("""SELECT ml_logit_summary(to_json({'columns':['x'],
+    'rows':list([i%5] ORDER BY i), 'target':list(if((i%5)>(i%7),1,0) ORDER BY i)}))
+    FROM range(50000)t(i);"""))
+if len(large['fitted']) != 50000 or abs(math.fsum(large['fitted']) - large['events']) > 1e-6:
+    raise ValueError('large logistic score')
+print('logit inference and rejection tests passed')

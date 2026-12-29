@@ -216,6 +216,8 @@ fn encode(
     })
 }
 
+mod design;
+pub(in crate::portable) mod logit;
 pub(in crate::portable) mod ols;
 
 fn prepare(algo: &str, input: &Input) -> Res<(Vec<Rule>, Batch)> {
