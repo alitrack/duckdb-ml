@@ -65,6 +65,46 @@ SELECT ml_assoc_rules(
 | **Dim Reduction** | `pca` (unsupervised), `lda` (supervised, generalized eigenproblem S_b v = λ S_w v, ridge-Cholesky + deflated power iteration), `tsne` (nonlinear 2D embedding, deterministic; predict = nearest-row embedding) |
 | **External** | `xgboost_regressor`, `xgboost_classifier` (load via `ml_load_xgboost`), `onnx` (load via `ml_load_onnx`) |
 
+## Paired model comparisons (source build)
+
+```sql
+SELECT ml_compare('{
+  "kind":"binary", "target":[0,1,0,1,0,1,0,1],
+  "models":[
+    {"name":"A","scores":[0.2,0.4,0.3,0.5,0.1,0.8,0.6,0.9]},
+    {"name":"B","scores":[0.1,0.3,0.6,0.7,0.5,0.4,0.8,0.9]},
+    {"name":"C","scores":[0.3,0.6,0.7,0.5,0.4,0.3,0.6,0.8]}],
+  "threshold":0.5, "decision_thresholds":[0.1,0.3,0.5],
+  "bootstrap":{"seed":73,"repeats":2000}
+}');
+```
+
+Supply 2–16 uniquely named models with scores for **the same observations in
+exactly the same order**. Only lengths are checked for alignment. Use independent
+validation subjects, fixed models and prespecified thresholds. Repeated or
+clustered rows and pooled cross-validation predictions violate the independence
+assumption. Inference excludes training uncertainty.
+
+* `models[].evaluation` contains the corresponding single-model report. Plot
+  `curve` for ROC and PR, and `decision_curve` for net benefit if requested.
+  `pairs` lists every input pair once. `delta` always means left minus right.
+  Higher AUC and average precision are better. Lower errors are better.
+* `binary` expects probabilities of event 1 and both numeric classes 0 and 1.
+  Paired DeLong uses within-subject differences of case and control placements
+  with half credit for ties. It reports a two-sided normal p-value and a nominal
+  95% interval clipped to [−1,1]. For zero variance or fewer than two observations
+  per class, check `status` and a null p-value. Exact two-sided McNemar compares
+  correctness at the shared inclusive threshold (default 0.5), using twice the
+  smaller binomial tail capped at one. No discordances give p=1.
+* Each test family gets separate `holm`, `bonferroni` and Benjamini–Hochberg
+  `bh_fdr` adjustments across all planned pairs. Unavailable tests count as p=1
+  internally and have no adjusted values. Prefer Holm under arbitrary dependence.
+* `regression` uses numeric predictions and reports RMSE and MAE differences.
+  Omit both threshold options. Optional bootstrap intervals for either kind use
+  the metrics below with shared resampled row indices across models and pairs.
+  Intervals are marginal, without multiplicity adjustment. Limits are 500,000
+  scores and 10 million rows × model pairs × repeats for bootstrap.
+
 ## Prediction diagnostics (source build)
 
 ```sql

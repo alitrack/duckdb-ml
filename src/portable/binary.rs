@@ -1,4 +1,5 @@
 //! Model-independent evaluation. Event 1, larger probabilities mean higher risk.
+pub(super) mod comparison;
 pub(super) mod diagnostics;
 use super::Res;
 use serde::Deserialize;

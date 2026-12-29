@@ -87,6 +87,7 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     con.register_scalar_function::<portable::Tune>("ml_tune")?;
     con.register_scalar_function::<portable::Resample>("ml_resample")?;
     con.register_scalar_function::<portable::MulticlassEval>("ml_multiclass_eval")?;
+    con.register_scalar_function::<portable::Compare>("ml_compare")?;
     con.register_scalar_function::<portable::RegressionEval>("ml_regression_eval")?;
     con.register_scalar_function::<portable::BinaryEval>("ml_binary_eval")?;
     con.register_scalar_function::<metrics::MetricsFn>("ml_metrics")?;

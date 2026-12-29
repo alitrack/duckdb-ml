@@ -32,7 +32,7 @@ pub(super) fn decision(pairs: &[(f64, bool)], pos: usize, grid: &[f64]) -> Res<V
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Bootstrap {
-    repeats: usize,
+    pub(super) repeats: usize,
     seed: u64,
 }
 fn percentile(sorted: &[f64], q: f64) -> f64 {
@@ -41,7 +41,7 @@ fn percentile(sorted: &[f64], q: f64) -> f64 {
     sorted[lo] + (sorted[k.ceil() as usize] - sorted[lo]) * k.fract()
 }
 impl Bootstrap {
-    fn run<const K: usize>(
+    pub(super) fn run<const K: usize>(
         &self,
         n: usize,
         method: &str,
@@ -97,7 +97,12 @@ impl Bootstrap {
         )
     }
 }
-fn rank_metrics(pairs: &[(f64, bool)], weights: &[usize], pos: usize, neg: usize) -> [f64; 3] {
+pub(super) fn rank_metrics(
+    pairs: &[(f64, bool)],
+    weights: &[usize],
+    pos: usize,
+    neg: usize,
+) -> [f64; 3] {
     let (mut tp, mut fp, mut end) = (0, 0, pairs.len());
     let (mut wins, mut ap, mut brier) = (0., 0., 0.);
     while end > 0 {

@@ -276,6 +276,8 @@ scalar!(Coefficients, 1, coefficients);
 scalar!(Probability, 2, probabilities);
 scalar!(Saved, 2, saved);
 mod binary;
+use binary::comparison::compare;
+scalar!(Compare, 1, compare);
 use binary::diagnostics::regression;
 scalar!(RegressionEval, 1, regression);
 use binary::evaluate;
