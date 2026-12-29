@@ -119,7 +119,7 @@ impl Split {
     }
 }
 
-pub(super) fn metrics(y: &[f64], pred: &[f64], binary: bool) -> Res<Value> {
+pub(in crate::portable) fn metrics(y: &[f64], pred: &[f64], binary: bool) -> Res<Value> {
     if y.is_empty() || y.len() != pred.len() {
         return Err("missing validation rows".into());
     }

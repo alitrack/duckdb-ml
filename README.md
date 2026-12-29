@@ -65,6 +65,43 @@ SELECT ml_assoc_rules(
 | **Dim Reduction** | `pca` (unsupervised), `lda` (supervised, generalized eigenproblem S_b v = λ S_w v, ridge-Cholesky + deflated power iteration), `tsne` (nonlinear 2D embedding, deterministic; predict = nearest-row embedding) |
 | **External** | `xgboost_regressor`, `xgboost_classifier` (load via `ml_load_xgboost`), `onnx` (load via `ml_load_onnx`) |
 
+## Prediction diagnostics (source build)
+
+```sql
+SELECT ml_binary_eval('{
+  "target":[0,1,0,1,0,1], "positive_probability":[0.1,0.3,0.3,0.5,0.8,0.9],
+  "decision_thresholds":[0.1,0.3,0.5], "bootstrap":{"seed":73,"repeats":2000}
+}');
+SELECT ml_regression_eval('{
+  "target":[2,4,6,8], "predictions":[3,4,4,10],
+  "bootstrap":{"seed":73,"repeats":2000}
+}');
+```
+
+* `decision_thresholds` adds `decision_curve` to binary evaluation. Use 1–1000
+  strictly increasing probabilities inside (0,1). At each threshold t, scores
+  at or above t count as positive. Plot `model`, `treat_all` and `treat_none`
+  against `threshold`. Net benefit per person is (TP − FP × t/(1−t))/n.
+  Use a representative event prevalence and a clinically relevant threshold
+  range. A Youden maximum alone does not establish a treatment threshold.
+* `ml_regression_eval` accepts nonempty aligned arrays. It returns `n`, `mae`,
+  `mse`, `rmse`, `r2` (null for constant targets), the two input arrays and
+  `residuals` (target minus prediction) in row order. Plot predictions against
+  residuals or compare predictions with targets along the identity line.
+* Optional `bootstrap` returns 95% percentile intervals with linear interpolation
+  at fractional ranks (B−1)q. Supply a seed and 100–10000 repeats B, with at most
+  10 million sampled rows total. Binary resampling preserves class sizes (at
+  least two per class) for ROC AUC, average precision and Brier score. Regression
+  samples aligned pairs (at least two rows) for RMSE and MAE. `constant` flags
+  identical replicates. Small samples can give misleadingly narrow intervals.
+* Use independent held-out observations for inference. These intervals condition
+  on fixed predictions and exclude fitting uncertainty. For descriptive K-fold
+  diagnostics, align one `ml_resample` run's `scores` with the original target
+  (encode the positive class as 1). Remove unscored holdout rows from both arrays.
+  Avoid interpreting DeLong or row bootstrap limits on correlated out-of-fold
+  predictions, repeated observations or clustered subjects as independent-sample
+  confidence intervals.
+
 ## Binary probability evaluation (source build)
 
 `ml_binary_eval(request_json)` accepts aligned, nonempty `target` (numeric 0/1,

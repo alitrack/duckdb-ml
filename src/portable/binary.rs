@@ -1,4 +1,5 @@
 //! Model-independent evaluation. Event 1, larger probabilities mean higher risk.
+pub(super) mod diagnostics;
 use super::Res;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -13,6 +14,8 @@ struct Input {
     threshold: f64,
     #[serde(default = "ten")]
     groups: usize,
+    decision_thresholds: Option<Vec<f64>>,
+    bootstrap: Option<diagnostics::Bootstrap>,
 }
 fn half() -> f64 {
     0.5
@@ -109,6 +112,8 @@ pub(super) fn evaluate(input: &str, _: &str) -> Res<String> {
         positive_probability,
         threshold,
         groups,
+        decision_thresholds,
+        bootstrap,
     } = serde_json::from_str(input)?;
     let n = target.len();
     if n == 0 || n != positive_probability.len() {
@@ -206,12 +211,16 @@ pub(super) fn evaluate(input: &str, _: &str) -> Res<String> {
         let w = Normal::new(0., 1.)?.inverse_cdf(0.975) * se;
         json!({"status":if se==0.{"degenerate"}else{"ok"},"se":se,"low":(auc-w).max(0.),"high":(auc+w).min(1.)})
     };
-    Ok(
-        json!({"n":n,"events":pos,"metrics":metrics,"brier":brier,"roc_auc":auc,"delong_95":ci,
+    let mut result = json!({"n":n,"events":pos,"metrics":metrics,"brier":brier,"roc_auc":auc,"delong_95":ci,
  "average_precision":ap,"curve":curve,"youden":{"j":best as f64/denom,"thresholds":cutoffs},
- "requested_groups":groups,"effective_groups":bins.len(),"calibration":bins,"hosmer_lemeshow":hl})
-        .to_string(),
-    )
+ "requested_groups":groups,"effective_groups":bins.len(),"calibration":bins,"hosmer_lemeshow":hl});
+    if let Some(grid) = decision_thresholds {
+        result["decision_curve"] = diagnostics::decision(&pairs, pos, &grid)?;
+    }
+    if let Some(config) = bootstrap {
+        result["bootstrap"] = config.binary(&pairs, pos)?;
+    }
+    Ok(result.to_string())
 }
 
 #[cfg(test)]
