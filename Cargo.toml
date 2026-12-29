@@ -29,6 +29,7 @@ ndarray = "0.16"
 linfa = "0.8.1"
 linfa-svm = { version = "0.8.1", features = ["serde"] }
 nalgebra = { version = "0.35", default-features = false, features = ["std"] }
+rand = { version = "0.9.5", default-features = false, features = ["std_rng"] }
 
 [features]
 default = []

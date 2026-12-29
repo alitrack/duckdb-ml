@@ -560,3 +560,90 @@ for name, options in [('rf_classifier', {'n_estimators':0}), ('decision_tree', {
 run("SELECT ml_train_model('m','rf_classifier','[0,1,2]','[[0],[1],[2]]','{}');"
     "SELECT ml_export_model('m');", reject='binary forest requires')
 print('Tree artifact and parameter rejection passed')
+
+# Fold-local mixed training, repeated OOF scoring and independent numerical checks.
+def resample(name, data, split=None, seed=42, repeats=2, reject=None):
+    request = dict(data=data, seed=seed, repeats=repeats,
+                   split=split or dict(method='kfold', k=3))
+    text = run(f"SELECT ml_resample('{name}',{literal(request)});", reject=reject)
+    return {} if reject else json.loads(text)
+
+
+def check_close(actual, expected):
+    if not math.isclose(actual, expected, rel_tol=1e-10, abs_tol=1e-10):
+        raise ValueError((actual, expected))
+
+
+base: dict[str, Any] = dict(columns=['x'], rows=[[i] for i in range(23)], target=[(i*7)%13 for i in range(23)],
+            numeric_fill='mean', category_fill='mode', categorical=[])
+classes = ['no']*14 + ['yes']*9
+holdout = dict(method='holdout', test_fraction=.25)
+for name in sorted(portable - {'pca'}):
+    binary = name in binary_trees | {'logistic_regression'}
+    data = dict(base, target=classes if binary else base['target'],
+                params={'lambda': 2} if name == 'ridge_regression' else {})
+    result = resample(name, data)
+    if result != resample(name, data) or len(result['runs']) != 2:
+        raise ValueError((name, 'seed replay'))
+    if result['runs'][0]['fold_id'] == result['runs'][1]['fold_id']:
+        raise ValueError('repeat reused partition')
+    for trial in result['runs'] + resample(name, data, holdout, repeats=1)['runs']:
+        folds, scores = trial['fold_id'], trial['scores']
+        k = len(trial['folds'])
+        if len(folds) != 23 or len(scores) != 23 or k not in (1,3):
+            raise ValueError(trial)
+        if any((i is None) != (v is None) for i,v in zip(folds,scores)):
+            raise ValueError('unmatched score')
+        if k == 3 and sorted(folds.count(f) for f in range(k)) != [7,8,8]:
+            raise ValueError(folds)
+        if k == 1 and folds.count(None) != 17:
+            raise ValueError(folds)
+        for f, summary in list(enumerate(trial['folds'])) + [(None, trial)]:
+            ids = [i for i,v in enumerate(folds) if v is not None and (f is None or v==f)]
+            if f is not None and (summary['test_n'] != len(ids) or summary['train_n'] != 23-len(ids)):
+                raise ValueError(summary)
+            ev = summary['evaluation']
+            if binary:
+                pos = [scores[i] for i in ids if classes[i]=='yes']
+                neg = [scores[i] for i in ids if classes[i]=='no']
+                if result['classes'] != ['no','yes'] or (f is not None and len(pos) != (3 if k==3 else 2)):
+                    raise ValueError((folds, pos))
+                check_close(ev['roc_auc'], sum((a>b)+.5*(a==b) for a in pos for b in neg)/(len(pos)*len(neg)))
+                check_close(ev['brier'], sum((scores[i]-(classes[i]=='yes'))**2 for i in ids)/len(ids))
+            else:
+                errors = [scores[i]-base['target'][i] for i in ids]
+                mse = statistics.mean(x*x for x in errors)
+                check_close(ev['mse'], mse)
+                check_close(ev['rmse'], math.sqrt(mse))
+                check_close(ev['mae'], statistics.mean(map(abs,errors)))
+                check_close(ev['r2'], 1-mse/statistics.pvariance(base['target'][i] for i in ids))
+    print(name, 'resampling passed')
+
+# A high-leverage point and missing values expose global scaling or imputation.
+x = [None,1,2,4,7,8,None,11,15,17,20,1000]
+y = [5,2,4,8,1,3,0,4,9,11,2,12]
+ridge = dict(base, rows=[[v] for v in x], target=y, standardize=True, params={'lambda': 3})
+trial = resample('ridge_regression', ridge)['runs'][0]
+ids = trial['fold_id']
+if ids == resample('ridge_regression', ridge, seed=43)['runs'][0]['fold_id']:
+    raise ValueError('seed ignored')
+for f in range(3):
+    train_ids = [i for i,j in enumerate(ids) if j!=f]
+    mu = statistics.mean(x[i] for i in train_ids if x[i] is not None)
+    sd = statistics.stdev(mu if x[i] is None else x[i] for i in train_ids)
+    z = [0 if v is None else (v-mu)/sd for v in x]
+    intercept = statistics.mean(y[i] for i in train_ids)
+    slope = sum(z[i]*(y[i]-intercept) for i in train_ids)/(sum(z[i]**2 for i in train_ids)+3)
+    for i,j in enumerate(ids):
+        if j==f:
+            check_close(trial['scores'][i], intercept+slope*z[i])
+rare = dict(base, columns=['x','g'], categorical=['g'],
+            rows=[[i, 'rare' if i==0 else 'AB'[i%2]] for i in range(23)])
+resample('decision_tree', rare, reject='unknown category')
+resample('decision_tree', dict(rare, unknown='baseline'))
+resample('tree_classifier', dict(base, target=[0]*21+[1]*2), reject='at least k')
+resample('tree_classifier', dict(base, target=classes), dict(method='holdout',test_fraction=.01), reject='empty training')
+resample('pca', base, reject='unsupported resampling')
+resample('linear_regression', base, repeats=0, reject='limits')
+resample('linear_regression', base, dict(method='kfold',k=1), reject='expected k')
+print('Fold-local ridge reference, rare category and rejection checks passed')

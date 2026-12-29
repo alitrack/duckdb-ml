@@ -79,8 +79,9 @@ fn majority_value(y: &[f64], indices: &[usize]) -> f64 {
 }
 
 fn gini(y: &[f64], indices: &[usize]) -> f64 {
-    use std::collections::HashMap;
-    let mut counts: HashMap<i64, usize> = HashMap::new();
+    // A stable accumulation order prevents rounding from breaking split ties.
+    use std::collections::BTreeMap;
+    let mut counts: BTreeMap<i64, usize> = BTreeMap::new();
     for &i in indices {
         *counts.entry(y[i] as i64).or_insert(0) += 1;
     }
@@ -331,8 +332,28 @@ fn bootstrap_sample(x: &[Vec<f64>], y: &[f64], n_samples: usize) -> (Vec<Vec<f64
 static XORSHIFT_STATE: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0xABCD_EF01_2345_6789);
 
+// A synchronous resampling fit owns its stream. Restore even on errors or unwind.
+thread_local! {
+    static FOLD_RNG: std::cell::RefCell<Option<rand::rngs::StdRng>> = const { std::cell::RefCell::new(None) };
+}
+pub(crate) fn with_seed<T>(seed: u64, fit: impl FnOnce() -> T) -> T {
+    use rand::SeedableRng;
+    struct Restore(Option<rand::rngs::StdRng>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FOLD_RNG.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(FOLD_RNG.replace(Some(rand::rngs::StdRng::seed_from_u64(seed))));
+    fit()
+}
+
 #[inline]
 fn fast_rand() -> usize {
+    use rand::RngCore;
+    if let Some(v) = FOLD_RNG.with_borrow_mut(|rng| rng.as_mut().map(RngCore::next_u64)) {
+        return v as usize;
+    }
     use std::sync::atomic::Ordering;
     let mut x = XORSHIFT_STATE.load(Ordering::Relaxed);
     x ^= x << 13;

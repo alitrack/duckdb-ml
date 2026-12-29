@@ -271,6 +271,8 @@ mod binary;
 use binary::evaluate;
 scalar!(BinaryEval, 1, evaluate);
 mod named;
+use named::mixed::resampling::resample;
+scalar!(Resample, 2, resample);
 use named::mixed::unified::fit_summary;
 scalar!(FitSummary, 2, fit_summary);
 use named::mixed::logit::logit_summary;

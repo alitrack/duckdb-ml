@@ -43,7 +43,7 @@ SELECT ml_assoc_rules(
     0.6);  -- min_confidence (fraction)
 ```
 
-## Algorithms (34)
+## Algorithms (35)
 
 | Category | Algorithms |
 |----------|-----------|
@@ -102,6 +102,43 @@ SELECT ml_binary_eval('{
   sensitive to grouping and not proof of calibration.
 * The full JSON request and response must fit in memory. One sort serves both
   curves and calibration. Output grows with the number of distinct probabilities.
+
+## Resampling mixed features (source build)
+
+```sql
+SELECT ml_resample('tree_classifier', '{
+  "seed":42, "repeats":2, "split":{"method":"kfold","k":3},
+  "data":{"columns":["x"], "categorical":[],
+          "numeric_fill":"mean", "category_fill":"mode",
+          "rows":[[1],[2],[3],[4],[5],[6],[7],[8],[9],[10],[11],[12]],
+          "target":[0,0,0,1,0,1,0,1,1,1,0,1]}
+}')->'runs' AS validation_runs;
+```
+
+`data` follows `ml_train_mixed`. All nine portable regressors and four binary
+classifiers are supported. Each fit learns imputation, levels and scaling on its
+training rows alone. Unseen levels fail by default. Use `unknown: "baseline"`
+inside `data` to opt into reference-level coding. A failed fold aborts the request.
+Use independent rows. These splits do not isolate groups or preserve time order.
+
+* `seed` is a required unsigned 64-bit integer. Keep row order and the build fixed
+  to reproduce shuffles and forest sampling. `repeats` defaults to 1 (range 1–100).
+  Limits are 500 fits and 1,000,000 input rows summed over repeats per request.
+* K-fold shuffles rows and balances fold sizes. Binary classification stratifies
+  by class, with at least `k` rows per class. Regression requires at least `k` rows.
+  Choose `k` from 2 through 100. For random test splits use
+  `"split":{"method":"holdout","test_fraction":0.25}` instead. Round test size
+  per stratum to nearest integer (half up). Both subsets must contain each stratum.
+* Each `runs` entry has zero-based `fold_id` and `scores` arrays in input order.
+  K-fold scores each row once. Holdout uses fold 0 for test rows and null in
+  both arrays for training rows. Runs remain separate. Each `evaluation` is
+  recomputed from that run's held-out scores. `folds` reports individual results.
+* Regression reports MSE, RMSE, MAE and R² (null for constant test targets).
+  Binary scores refer to `classes[1]`, with sorted labels. ROC AUC, average
+  precision, Brier score and confusion metrics follow `ml_binary_eval` with
+  an inclusive 0.5 cutoff, including tied forest votes. Pooled AUC across folds
+  compares scores from different fits. No independence-based intervals are given.
+  Refit on all development data separately when you need a deployable model.
 
 ## Metrics & Model Validation
 

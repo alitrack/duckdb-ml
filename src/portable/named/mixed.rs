@@ -220,6 +220,7 @@ mod design;
 pub(in crate::portable) mod diagnostics;
 pub(in crate::portable) mod logit;
 pub(in crate::portable) mod ols;
+pub(in crate::portable) mod resampling;
 pub(in crate::portable) mod unified;
 
 fn prepare(algo: &str, input: &Input) -> Res<(Vec<Rule>, Batch)> {
@@ -263,7 +264,12 @@ fn prepare(algo: &str, input: &Input) -> Res<(Vec<Rule>, Batch)> {
 }
 
 pub(in crate::portable) fn train_mixed(algo: &str, json: &str) -> Res<String> {
-    let input: Input = serde_json::from_str(json)?;
+    Ok(serde_json::to_string(&fit_mixed(
+        algo,
+        serde_json::from_str(json)?,
+    )?)?)
+}
+fn fit_mixed(algo: &str, input: Input) -> Res<Mixed> {
     let (rules, batch) = prepare(algo, &input)?;
     if algo == "polynomial_regression"
         && input.params.get("degree").copied().unwrap_or(2.) * batch.columns.len() as f64 > 1024.
@@ -280,13 +286,13 @@ pub(in crate::portable) fn train_mixed(algo: &str, json: &str) -> Res<String> {
             standardize: input.standardize,
         },
     )?;
-    Ok(serde_json::to_string(&Mixed {
+    Ok(Mixed {
         version: 3,
         columns: input.columns,
         rules,
         unknown: input.unknown,
         inner,
-    })?)
+    })
 }
 pub(in crate::portable) fn predict_mixed(json: &str, input: &str) -> Res<String> {
     let m: Mixed = serde_json::from_str(json)?;
