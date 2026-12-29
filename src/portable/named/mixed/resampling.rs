@@ -24,9 +24,16 @@ enum Split {
     Holdout { test_fraction: f64 },
 }
 
+fn binary_algorithm(algo: &str) -> bool {
+    matches!(
+        algo,
+        "logistic_regression" | "rf_classifier" | "tree_classifier" | "xgboost_binary"
+    )
+}
+
 fn targets(algo: &str, y: &[Value]) -> Res<(Vec<f64>, Option<Value>)> {
     match algo {
-        "logistic_regression" | "rf_classifier" | "tree_classifier" | "xgboost_binary" => {
+        _ if binary_algorithm(algo) => {
             let classes = if y.iter().all(Value::is_string) {
                 let mut levels: Vec<_> = y.iter().filter_map(Value::as_str).collect();
                 levels.sort_unstable();
@@ -148,16 +155,10 @@ fn metrics(y: &[f64], pred: &[f64], binary: bool) -> Res<Value> {
     Ok(json!({"mse":sse/n,"rmse":(sse/n).sqrt(),"mae":abs/n,"r2":r2}))
 }
 
-fn fit_fold(
-    algo: &str,
-    d: &Input,
-    train: &[usize],
-    test: &[usize],
-    seed: u64,
-    classes: Option<&Value>,
-) -> Res<Vec<Value>> {
+pub(in crate::portable) mod tuning;
+fn subset(d: &Input, train: &[usize]) -> Input {
     let rows = |ids: &[usize]| ids.iter().map(|&i| d.rows[i].clone()).collect();
-    let input = Input {
+    Input {
         columns: d.columns.clone(),
         rows: rows(train),
         categorical: d.categorical.clone(),
@@ -167,13 +168,27 @@ fn fit_fold(
         params: d.params.clone(),
         target: train.iter().map(|&i| d.target[i].clone()).collect(),
         standardize: d.standardize,
-    };
+    }
+}
+fn fit_fold(
+    algo: &str,
+    d: &Input,
+    train: &[usize],
+    test: &[usize],
+    seed: u64,
+    classes: Option<&Value>,
+    params: Option<&std::collections::BTreeMap<String, f64>>,
+) -> Res<Vec<Value>> {
+    let mut input = subset(d, train);
+    if let Some(p) = params {
+        input.params = p.iter().map(|(k, v)| (k.clone(), *v)).collect()
+    }
     let fitted = crate::train::tree::with_seed(seed, || fit_mixed(algo, input))?;
     let output: Value = serde_json::from_str(&score_mixed(
         fitted,
         Raw {
             columns: d.columns.clone(),
-            rows: rows(test),
+            rows: test.iter().map(|&i| d.rows[i].clone()).collect(),
         },
     )?)?;
     let key = if let Some(c) = classes {
@@ -202,6 +217,16 @@ pub(in crate::portable) fn resample(algo: &str, input: &str) -> Res<String> {
         repeats,
         split,
     } = serde_json::from_str(input)?;
+    Ok(run(algo, &data, seed, repeats, split, None)?.to_string())
+}
+fn run(
+    algo: &str,
+    data: &Input,
+    seed: u64,
+    repeats: usize,
+    split: Split,
+    search: Option<&tuning::Search>,
+) -> Res<Value> {
     let n = data.rows.len();
     let k = split.folds()?;
     if n < 2 || n != data.target.len() {
@@ -254,15 +279,42 @@ pub(in crate::portable) fn resample(algo: &str, input: &str) -> Res<String> {
         for f in 0..k {
             let (test, train): (Vec<_>, Vec<_>) = (0..n).partition(|&i| assignment[i] == Some(f));
             let model_seed = rng.next_u64();
-            let pred = fit_fold(algo, &data, &train, &test, model_seed, classes.as_ref())
-                .map_err(|e| format!("repeat {repeat} fold {f}: {e}"))?;
+            let ranking;
+            let mut choice = None;
+            let (method, params) = if let Some(search) = search {
+                // The inner search receives only the outer training rows.
+                let mut inner = subset(data, &train);
+                ranking = search.rank(&mut inner, model_seed)?;
+                let best = &ranking[0];
+                choice = Some(json!(best));
+                (
+                    best.candidate.algorithm.as_str(),
+                    Some(&best.candidate.params),
+                )
+            } else {
+                (algo, None)
+            };
+            let pred = fit_fold(
+                method,
+                data,
+                &train,
+                &test,
+                model_seed,
+                classes.as_ref(),
+                params,
+            )
+            .map_err(|e| format!("repeat {repeat} fold {f}: {e}"))?;
             let evaluation = evaluate(&test, &pred)?;
             for (&i, v) in test.iter().zip(pred) {
                 scores[i] = Some(v);
             }
-            folds.push(
-                json!({"fold":f,"train_n":train.len(),"test_n":test.len(),"evaluation":evaluation}),
-            );
+            let mut fold =
+                json!({"fold":f,"train_n":train.len(),"test_n":test.len(),"evaluation":evaluation});
+            if let Some(best) = choice {
+                fold["inner_best"] = best;
+                fold["inner_seed"] = json!(model_seed);
+            }
+            folds.push(fold);
         }
         if scores
             .iter()
@@ -279,7 +331,9 @@ pub(in crate::portable) fn resample(algo: &str, input: &str) -> Res<String> {
         let evaluation = evaluate(&ids, &pred)?;
         runs.push(json!({"repeat":repeat,"fold_id":assignment,"scores":scores,"folds":folds,"evaluation":evaluation}));
     }
-    Ok(json!({"algorithm":algo,"seed":seed,"classes":classes,"stratified":stratified,"score_kind":if multi{"probabilities"}else if stratified{"positive_probability"}else{"prediction"},"runs":runs}).to_string())
+    Ok(
+        json!({"algorithm":if search.is_some(){"nested_search"}else{algo},"seed":seed,"classes":classes,"stratified":stratified,"score_kind":if multi{"probabilities"}else if stratified{"positive_probability"}else{"prediction"},"runs":runs}),
+    )
 }
 #[cfg(test)]
 mod tests {

@@ -283,6 +283,8 @@ scalar!(MulticlassEval, 1, evaluate_multi);
 mod named;
 use named::mixed::resampling::resample;
 scalar!(Resample, 2, resample);
+use named::mixed::resampling::tuning::tune;
+scalar!(Tune, 1, tune);
 use named::mixed::unified::fit_summary;
 scalar!(FitSummary, 2, fit_summary);
 use named::mixed::logit::logit_summary;

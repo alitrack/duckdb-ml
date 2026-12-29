@@ -135,6 +135,55 @@ order. Limits are 10 million rows × repeats × classes and 5 million
 folds × repeats × classes². Run `python3 scripts/test_multiclass.py duckdb
 /path/to/ml.duckdb_extension --sklearn` for the optional reference check.
 
+## Model selection with `ml_tune` (source build)
+
+```sql
+CREATE TEMP TABLE search_result AS SELECT ml_tune('{
+  "seed":42,"k":3,"outer_k":3,"metric":"rmse",
+  "candidates":[
+    {"algorithm":"ridge_regression","grid":{"lambda":[0.1,1,10]}},
+    {"algorithm":"decision_tree","grid":{"max_depth":[1,3],"min_samples_leaf":[1,2]}}
+  ],
+  "data":{"columns":["x"],"categorical":[],"numeric_fill":"mean",
+          "category_fill":"mode","standardize":true,
+          "rows":[[0],[1],[2],[3],[4],[5],[6],[null],[8],[9],[10],[11]],
+          "target":[0,3,6,9,12,10,13,16,19,22,20,23]}
+}') AS result;
+SELECT result->'best', result->'nested'->'runs'->0->'evaluation',
+       ml_predict_mixed((result->'model')::VARCHAR, '{"columns":["x"],"rows":[[12]]}')
+FROM search_result;
+```
+
+Each grid expands in sorted parameter-name order, preserving value order.
+An omitted grid uses training defaults. Supply all parameters in grids, leaving
+`data.params` empty. Use the supervised algorithms and data schema from
+`ml_resample`. Choose one objective for all candidates.
+
+| Task | Minimize | Maximize |
+| --- | --- | --- |
+| Regression | `rmse`, `mae` | `r2` |
+| Binary | `brier` | `roc_auc`, `f1` (threshold 0.5) |
+| Multiclass | `log_loss` | `accuracy`, `macro_f1` |
+
+Set `random_trials` to sample a fixed number of combinations without replacement
+from the finite grid. The same sample is used throughout. Each comparison uses
+identical seeded K-fold splits and pools held-out scores before computing the
+objective. Ties retain search order. `leaderboard` covers all tried candidates.
+`best.score` is a selection score. `model` is the winner refitted on all rows.
+
+Optional `outer_k` estimates the performance of the selection procedure.
+Each outer fold reruns selection on its training rows only, then refits the
+winner for that fold. See `nested.runs[0].evaluation` for pooled outer metrics
+and `folds[].inner_best` for local winners. Without `outer_k`, `nested` is null.
+Use independent rows and ensure every inner training split has adequate data.
+
+Maximum 1,024 explicit combinations and 500 fits, including refits. The fit
+count is `(trials * k + 1) * (1 + outer folds)` with zero outer folds by default.
+The resampling limits also apply. Invalid parameter ranges, duplicate explicit
+combinations, failed fits or undefined objectives abort the search. Requests and
+results are held in memory. Run `python3 scripts/test_tune.py CLI EXTENSION`
+for cross-process replay, fold isolation and negative tests.
+
 ## Resampling mixed features (source build)
 
 ```sql

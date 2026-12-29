@@ -110,16 +110,7 @@ pub(super) fn train_named(algo: &str, input: &str) -> Res<String> {
     )?)?)
 }
 
-fn fit(algo: &str, training: Training) -> Res<Named> {
-    let Training {
-        columns,
-        mut rows,
-        target,
-        params,
-        standardize,
-    } = training;
-    schema(&columns)?;
-    check_rows(&rows, columns.len())?;
+fn validate_params(algo: &str, params: &HashMap<String, f64>) -> Res<()> {
     let allowed: &[&str] = match algo {
         "decision_tree" | "tree_classifier" => {
             &["max_depth", "min_samples_leaf", "min_samples_split"]
@@ -145,7 +136,7 @@ fn fit(algo: &str, training: Training) -> Res<Named> {
         "robust" => &["c", "max_iters"],
         _ => return Err("unsupported named model".into()),
     };
-    for (key, &v) in &params {
+    for (key, &v) in params {
         if !allowed.contains(&key.as_str()) {
             return Err(format!("unsupported parameter: {key}").into());
         }
@@ -165,6 +156,19 @@ fn fit(algo: &str, training: Training) -> Res<Named> {
     if algo == "ridge_regression" && !params.get("lambda").is_some_and(|v| *v > 0.) {
         return Err("ridge requires positive lambda".into());
     }
+    Ok(())
+}
+fn fit(algo: &str, training: Training) -> Res<Named> {
+    let Training {
+        columns,
+        mut rows,
+        target,
+        params,
+        standardize,
+    } = training;
+    schema(&columns)?;
+    check_rows(&rows, columns.len())?;
+    validate_params(algo, &params)?;
     if algo == "pca" && !target.is_empty() {
         return Err("PCA takes no target".into());
     }
