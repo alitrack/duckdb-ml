@@ -135,6 +135,59 @@ order. Limits are 10 million rows × repeats × classes and 5 million
 folds × repeats × classes². Run `python3 scripts/test_multiclass.py duckdb
 /path/to/ml.duckdb_extension --sklearn` for the optional reference check.
 
+## Explaining saved mixed models (source build)
+
+Use a supervised v3 artifact from `ml_train_mixed` or `(result->'model')::VARCHAR`
+from `ml_tune`. All three functions reuse its imputation rules, encoding and
+scaling. Supply raw rows in the declared input order. Use representative held-out
+rows for importance and choose the reference population explicitly for attribution.
+
+```sql
+CREATE TEMP TABLE fit AS SELECT ml_train_mixed('linear_regression', '{
+  "columns":["x"],"rows":[[0],[1],[2],[3]],"target":[1,3,5,7],
+  "categorical":[],"numeric_fill":"mean","category_fill":"mode",
+  "standardize":true}') AS m;
+SELECT ml_permutation_importance(m, '{"columns":["x"],"rows":[[4],[5],[6]],
+  "target":[9,11,13],"seed":42,"repeats":5,"metric":"rmse"}') FROM fit;
+SELECT ml_partial_dependence(m, '{"columns":["x"],"rows":[[4],[5],[6]],
+  "feature":"x","grid":[1,2,3],"ice":true}') FROM fit;
+SELECT ml_explain_mixed(m, '{"columns":["x"],"row":[4],
+  "background":[[0],[1],[2],[3]]}') FROM fit;
+```
+
+* Permutation importance uses the same nine objective names and directions as
+  `ml_tune`. Each raw column is shuffled separately using the same sequence of
+  permutations. Optional `features` selects columns. Positive deltas indicate
+  degradation. Negative values are retained. `sd` is the sample deviation across
+  repeats (null for one). Binary metrics require both classes.
+* Partial dependence replaces one raw feature with each grid value. Each point
+  gives the mean prediction and optionally ICE scores in input row order.
+  For both curves and local explanations, binary models use `classes[1]`.
+  Multiclass models require `class` with the actual label. Curves use probabilities
+  for classifiers. Grid values follow the saved unknown-level and null policies.
+* Local explanations return `columns` in training order, with aligned `shap`
+  and tree `split_counts`. Each coalition keeps selected features from `row`
+  and takes the remaining features together from one background row. Values
+  are exact interventional Shapley contributions for this empirical background,
+  subject to floating-point rounding. All indicators for one feature move together.
+  Split counts are structural frequencies. Multiclass boosting counts only trees
+  for the requested class. Correlated inputs can yield implausible combinations.
+  These explanations describe the fitted model and do not establish causality.
+* `baseline + sum(shap)` reconstructs `output`. Read `scale` before interpreting
+  the result. Regression uses predictions, classification trees and forests use
+  probabilities, logistic and binary boosting use logits, and softmax models use
+  one class logit. `score` gives the ordinary prediction or selected probability.
+  For linear terms `coefficients` reports fitted and original encoded units,
+  including intercepts. `standardized` indicates saved sample z-scoring.
+  Polynomial powers above degree one have no single raw slope.
+* Limits per request include 1–100 repeats, 1–256 grid values, 4,096 scoring
+  calls, 10 million rows × calls × max(encoded width, class output width) for
+  multiclass (encoded width otherwise), and 512 million model bytes × calls.
+  Attribution accepts 1–10,000 background rows and up to 10 million tree visits.
+  The mixed encoding limits still apply. Requests, models and results must fit
+  in memory. Run `python3 scripts/test_explain.py CLI EXTENSION` for the
+  exhaustive three-feature coalition check and cross-process SQL tests.
+
 ## Model selection with `ml_tune` (source build)
 
 ```sql

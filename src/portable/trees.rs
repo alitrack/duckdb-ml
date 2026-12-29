@@ -18,7 +18,7 @@ pub(crate) fn valid_param(k: &str, v: f64) -> bool {
 }
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "snake_case")]
-enum Method {
+pub(super) enum Method {
     DecisionTree,
     TreeClassifier,
     RandomForest,
@@ -30,12 +30,12 @@ use Method::*;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Ensemble {
-    algorithm: Method,
+    pub(super) algorithm: Method,
     pub(super) n_features: usize,
     labels: Option<Vec<String>>,
-    base_score: f64,
+    pub(super) base_score: f64,
     learning_rate: Option<f64>,
-    trees: Vec<TreeNode>,
+    pub(super) trees: Vec<TreeNode>,
 }
 impl Ensemble {
     pub(super) fn capture(m: &dyn MlModel, labels: &Option<Vec<String>>) -> Res<Option<Self>> {
@@ -100,7 +100,7 @@ impl Ensemble {
     fn binary(&self) -> bool {
         matches!(self.algorithm, TreeClassifier | RfClassifier | GbdtBinary)
     }
-    fn boosted(&self) -> bool {
+    pub(super) fn boosted(&self) -> bool {
         matches!(self.algorithm, Gbdt | GbdtBinary)
     }
     fn valid_node(&self, node: &TreeNode, d: usize) -> bool {

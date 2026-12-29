@@ -81,6 +81,9 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     con.register_scalar_function::<model::sentence::EmbedSentenceFn>("ml_embed_sentence")?;
     con.register_scalar_function::<embed::SimilarityFn>("ml_similarity_value")?;
     con.register_scalar_function::<assoc_rules::AssocRulesFn>("ml_assoc_rules")?;
+    con.register_scalar_function::<portable::PermutationImportance>("ml_permutation_importance")?;
+    con.register_scalar_function::<portable::PartialDependence>("ml_partial_dependence")?;
+    con.register_scalar_function::<portable::ExplainMixed>("ml_explain_mixed")?;
     con.register_scalar_function::<portable::Tune>("ml_tune")?;
     con.register_scalar_function::<portable::Resample>("ml_resample")?;
     con.register_scalar_function::<portable::MulticlassEval>("ml_multiclass_eval")?;

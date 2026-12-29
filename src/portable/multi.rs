@@ -50,12 +50,12 @@ pub(super) fn encode(y: &[Value]) -> Res<(Vec<Value>, Vec<f64>)> {
 #[serde(deny_unknown_fields)]
 pub(super) struct Classifier {
     pub(super) n_features: usize,
-    classes: Vec<Value>,
-    method: Method,
+    pub(super) classes: Vec<Value>,
+    pub(super) method: Method,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "algorithm", rename_all = "snake_case", deny_unknown_fields)]
-enum Method {
+pub(super) enum Method {
     Multilogistic {
         weights: Vec<Vec<f64>>,
     },
