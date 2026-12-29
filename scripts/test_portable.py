@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 cli, extension = sys.argv[1:]
 load = "LOAD '" + str(Path(extension).resolve()).replace("'", "''") + "';"
@@ -212,7 +213,7 @@ with tempfile.TemporaryDirectory() as tmp:
 # with x=c(1,2,3,4,4,6,7,8), g=factor(c('B','A','A','B','A','A','B','A')).
 # Compare cbind(coef(summary(m)),confint(m)), fit statistics, diag(solve(
 # cor(model.matrix(m)[,-1]))), fitted(m) and residuals(m), in that order.
-ols_input = dict(columns=['x', 'g'], categorical=['g'], numeric_fill='median', category_fill='mode',
+ols_input: dict[str, Any] = dict(columns=['x', 'g'], categorical=['g'], numeric_fill='median', category_fill='mode',
                  rows=[[1, 'B'], [2, 'A'], [3, None], [4, 'B'], [None, 'A'], [6, 'A'], [7, 'B'], [8, 'A']],
                  target=[3, 1, 2, 6, 5, 7, 8, 11])
 report = json.loads(run(f"SELECT ml_ols_summary({literal(ols_input)});"))
@@ -264,7 +265,7 @@ print('ols reference and rejection tests passed')
 # R glm(y ~ x + g, family=binomial(), control=glm.control(epsilon=1e-14)).
 # Fill x with median 2 and g with mode A. Recompute the covariance at the final
 # probabilities using solve(crossprod(X, (p*(1-p))*X)), then use qnorm(.975).
-logit_input = dict(columns=['x', 'g'], categorical=['g'], numeric_fill='median', category_fill='mode',
+logit_input: dict[str, Any] = dict(columns=['x', 'g'], categorical=['g'], numeric_fill='median', category_fill='mode',
                    rows=[[i % 5 if i != 7 else None, None if i == 11 else 'AB'[i % 2]]
                          for i in range(20)],
                    target=[0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 0, 1, 0, 1, 0, 1, 1])
@@ -323,3 +324,56 @@ large = json.loads(run("""SELECT ml_logit_summary(to_json({'columns':['x'],
 if len(large['fitted']) != 50000 or abs(math.fsum(large['fitted']) - large['events']) > 1e-6:
     raise ValueError('large logistic score')
 print('logit inference and rejection tests passed')
+
+
+# Persist one solver result, then open the database read-only in fresh processes.
+# These references already passed the independent R checks above.
+with tempfile.TemporaryDirectory() as tmp:
+    db = Path(tmp) / 'fit.db'
+    for algo, request, expected_report, field in [
+        ('linear_regression', ols_input, report, 'predictions'),
+        ('logistic_regression', logit_input, logit, 'positive_probability'),
+    ]:
+        bundle = json.loads(run(f"CREATE OR REPLACE TABLE fits AS SELECT ml_fit_summary("
+                                f"'{algo}',{literal(request)}) result; SELECT result FROM fits;", db))
+        artifact = bundle['artifact']
+        inner = artifact['inner']
+        model = inner['model']
+        coefficients = expected_report['coefficients']
+        if (bundle['report'] != expected_report or artifact['version'] != 3
+                or model['algorithm'] != algo or artifact['rules'] != expected_report['rules']
+                or [model['intercept'], *model['coefficients']] != [c['estimate'] for c in coefficients]
+                or [json.loads(t) for t in inner['columns']] != [c['term'] for c in coefficients[1:]]):
+            raise ValueError(('fit mismatch', algo))
+        reordered = dict(columns=request['columns'][::-1], rows=[r[::-1] for r in request['rows']])
+        scored = json.loads(run(f"SELECT ml_predict_mixed(result->'artifact',{literal(reordered)}) "
+                                "FROM fits;", db, readonly=True))
+        for got, want in zip(scored[field], expected_report['fitted'], strict=True):
+            if not math.isclose(got, want, rel_tol=1e-12, abs_tol=1e-12):
+                raise ValueError((algo, got, want))
+        # New observations use the exact reported raw coefficients, with A as baseline.
+        new_rows = literal(dict(columns=['g', 'x'], rows=[['B', 3.5], ['A', 2.5]]))
+        new = json.loads(run(f"SELECT ml_predict_mixed({literal(artifact)},{new_rows});"))
+        b0, b1, b2 = [c['estimate'] for c in coefficients]
+        for got, eta in zip(new[field], [b0+3.5*b1+b2, b0+2.5*b1], strict=True):
+            want = eta if field == 'predictions' else 1/(1+math.exp(-eta))
+            if not math.isclose(got, want, rel_tol=1e-12, abs_tol=1e-12):
+                raise ValueError((algo, got, want))
+        if field == 'positive_probability' and (scored['classes'] != [0, 1] or
+                scored['predictions'] != [int(p >= 0.5) for p in expected_report['fitted']]):
+            raise ValueError('wrong positive class')
+        unseen = literal(dict(columns=['x', 'g'], rows=[[1, 'unseen']]))
+        run(f"SELECT ml_predict_mixed(result->'artifact',{unseen}) FROM fits;", db,
+            'unknown category', readonly=True)
+        print(algo, 'single fit replay passed')
+
+# Failure to fit or reproduce the result must not publish unstable weights.
+offset = dict(columns=['x'], rows=[[10**12+i] for i in range(1, 6)], target=[2, 5, 5, 8, 11])
+for algo, invalid, reason in [
+    ('linear_regression', offset, 'unstable model replay'),
+    ('logistic_regression', binary, 'separation'),
+    ('logistic_regression', dict(binary, rows=[[-2], [0], [0], [2]]), 'separation'),
+    ('linear_regression', dict(ols_input, numeric_fill=None), 'explicit fill'),
+    ('ridge_regression', ols_input, 'ml_fit_summary requires'),
+]:
+    run(f"SELECT ml_fit_summary('{algo}',{literal(invalid)});", reject=reason)

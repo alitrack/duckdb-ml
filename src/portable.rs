@@ -254,6 +254,8 @@ scalar!(Coefficients, 1, coefficients);
 scalar!(Probability, 2, probabilities);
 scalar!(Saved, 2, saved);
 mod named;
+use named::mixed::unified::fit_summary;
+scalar!(FitSummary, 2, fit_summary);
 use named::mixed::logit::logit_summary;
 scalar!(LogitSummary, 1, logit_summary);
 use named::mixed::ols::ols_summary;

@@ -1,6 +1,7 @@
 //! Classical OLS inference on raw units. No registry or saved-model mutations.
 use super::{
     design::{center, design, Design},
+    unified::Fit,
     Res,
 };
 use crate::train::iv::t_two_sided;
@@ -11,6 +12,10 @@ use statrs::{
 };
 
 pub(in crate::portable) fn ols_summary(json: &str, _: &str) -> Res<String> {
+    Ok(fit_ols(json)?.report.to_string())
+}
+
+pub(super) fn fit_ols(json: &str) -> Res<Fit> {
     let Design {
         columns,
         rules,
@@ -110,7 +115,7 @@ pub(in crate::portable) fn ols_summary(json: &str, _: &str) -> Res<String> {
     {
         return Err("invalid OLS diagnostics".into());
     }
-    Ok(serde_json::to_string(&json!({
+    let report = json!({
         "n": n,
         "df_model": p,
         "df_residual": df,
@@ -127,7 +132,15 @@ pub(in crate::portable) fn ols_summary(json: &str, _: &str) -> Res<String> {
         "columns": columns,
         "rules": rules,
         "missing_cells": missing
-    }))?)
+    });
+    Ok(Fit {
+        report,
+        columns,
+        rules,
+        terms: names,
+        intercept,
+        slopes: slopes.as_slice().to_vec(),
+    })
 }
 
 #[cfg(test)]

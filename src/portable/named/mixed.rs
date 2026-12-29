@@ -219,6 +219,7 @@ fn encode(
 mod design;
 pub(in crate::portable) mod logit;
 pub(in crate::portable) mod ols;
+pub(in crate::portable) mod unified;
 
 fn prepare(algo: &str, input: &Input) -> Res<(Vec<Rule>, Batch)> {
     let names = schema(&input.columns)?;
@@ -291,7 +292,9 @@ pub(in crate::portable) fn predict_mixed(json: &str, input: &str) -> Res<String>
     if m.version != 3 {
         return Err("unsupported mixed version".into());
     }
-    let raw: Raw = serde_json::from_str(input)?;
+    score_mixed(m, serde_json::from_str(input)?)
+}
+fn score_mixed(m: Mixed, raw: Raw) -> Res<String> {
     let batch = encode(&m.columns, &m.rules, m.unknown, &raw.columns, &raw.rows)?;
     if batch.columns != m.inner.columns {
         return Err("inconsistent encoded columns".into());

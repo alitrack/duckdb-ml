@@ -1,6 +1,7 @@
 //! Unpenalized binary logistic inference. Separate from the predictive trainer.
 use super::{
     design::{design, Design},
+    unified::Fit,
     Res,
 };
 use crate::train::iv::{chi2_sf, normal_p_two_sided};
@@ -48,7 +49,7 @@ fn check_overlap(x: &DMatrix<f64>, r: &DVector<f64>) -> Res<()> {
     Ok(())
 }
 
-fn summarize(d: Design, limit: usize) -> Res<String> {
+fn summarize(d: Design, limit: usize) -> Res<Fit> {
     let Design {
         columns,
         rules,
@@ -164,7 +165,7 @@ fn summarize(d: Design, limit: usize) -> Res<String> {
                 return Err("invalid likelihood ratio test".into());
             }
             let fitted = eta.map(|v| 1. / (1. + (-v).exp()));
-            return Ok(serde_json::to_string(&json!({
+            let report = json!({
                 "n": n, "events": events as usize, "df_model": p, "df_residual": n-k,
                 "coefficients": coefficients, "confidence": 0.95, "iterations": iteration, "converged": true,
                 "log_likelihood": -current, "null_log_likelihood": -null_loss,
@@ -172,7 +173,15 @@ fn summarize(d: Design, limit: usize) -> Res<String> {
                 "aic": 2.*(current+k as f64), "bic": 2.*current+(n as f64).ln()*k as f64,
                 "mcfadden_r_squared": lr/(2.*null_loss), "lr_chi2": lr, "lr_p_value": lr_p,
                 "fitted": fitted.as_slice(), "columns": columns, "rules": rules, "missing_cells": missing
-            }))?);
+            });
+            return Ok(Fit {
+                report,
+                columns,
+                rules,
+                terms,
+                intercept: beta[0],
+                slopes: beta.as_slice()[1..].to_vec(),
+            });
         }
         let mut fraction: f64 = 1.;
         loop {
@@ -195,6 +204,10 @@ fn summarize(d: Design, limit: usize) -> Res<String> {
 }
 
 pub(in crate::portable) fn logit_summary(json: &str, _: &str) -> Res<String> {
+    Ok(fit_logit(json)?.report.to_string())
+}
+
+pub(super) fn fit_logit(json: &str) -> Res<Fit> {
     summarize(design(json, "logistic_regression")?, 80)
 }
 
@@ -205,7 +218,8 @@ mod tests {
     fn odds_and_limit() -> Res<()> {
         let raw = r#"{"columns":["x"],"rows":[[0],[0],[0],[0],[1],[1],[1],[1]],"target":[0,0,0,1,0,1,1,1]}"#;
         assert!(summarize(design(raw, "logistic_regression")?, 1)
-            .unwrap_err()
+            .err()
+            .expect("one iteration must fail")
             .to_string()
             .contains("iteration limit"));
         let report: Value = serde_json::from_str(&logit_summary(raw, "")?)?;

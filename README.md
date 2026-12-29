@@ -122,6 +122,46 @@ SELECT ml_cross_validate('linear_regression',
 > `INSTALL stats_duck; LOAD stats_duck;` — it composes cleanly with `ml_*`
 > functions in the same query.
 
+## Fit once for inference and prediction (source build)
+
+`ml_fit_summary(algorithm, request_json)` returns one JSON string with two objects.
+`report` is the same statistical output as `ml_ols_summary` or `ml_logit_summary`.
+`artifact` is a portable v3 model built directly from that solver's coefficients
+and learned encoding rules. Store the result once, then read each object as needed.
+
+```sql
+CREATE TABLE runs AS
+SELECT ml_fit_summary('logistic_regression', '{
+  "columns":["group"], "categorical":["group"],
+  "rows":[["A"],["A"],["A"],["A"],["B"],["B"],["B"],["B"]],
+  "target":[0,0,0,1,0,1,1,1]
+}') AS result;
+
+SELECT result->'report'->'coefficients' AS terms FROM runs;
+SELECT ml_predict_mixed(result->'artifact',
+  '{"columns":["group"],"rows":[["B"],["A"]]}') FROM runs;
+```
+
+For B and A the predicted event probabilities are approximately 0.75 and 0.25.
+
+* Use `linear_regression` or `logistic_regression` with the corresponding inference
+  request below. No second training call or registry lookup is needed. Existing
+  `ml_train_mixed` models continue to use their original training algorithms.
+* `report.fitted` follows input order. Compare it to `predictions` for linear fits
+  and `positive_probability` for logistic fits (event 1, class threshold 0.5).
+  The logistic report also provides the probabilities needed for a training ROC.
+  Use separate validation data for out-of-sample metrics.
+* The intercept and slopes use the reported units after categorical encoding.
+  The stored numeric transform is identity. Unseen categories raise an error.
+  The artifact includes learned rules and labels. Only share trusted artifacts.
+  Keep reports separate when sending a scoring model to another process because
+  reports include row-level fitted values and OLS residuals.
+* The function replays the serialized model on the training rows before returning.
+  Tolerances are `1e-10 * max(1, abs(fitted))` for OLS and `1e-12` absolute for
+  event probabilities, with matching classes. Large offsets or rounding at a
+  class boundary can cause an error even if inference alone succeeds. This check
+  adds a scoring pass and requires the input and predictions to fit in memory.
+
 ## Binary logistic inference (source build)
 
 `ml_logit_summary(request_json)` fits an unpenalized Bernoulli model with an
