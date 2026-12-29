@@ -3,8 +3,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
+pub type LabeledModel = (Arc<dyn MlModel>, Option<Vec<String>>);
+
 /// Tracks when a model was last used for LRU eviction
 struct CacheEntry {
+    labels: Option<Vec<String>>,
     model: Arc<dyn MlModel>,
     last_used: Instant,
 }
@@ -28,9 +31,6 @@ pub struct ModelRegistry {
     snapshots: RwLock<Vec<DataSnapshot>>,
     /// Cached training datasets: name -> features for batch prediction
     datasets: RwLock<HashMap<String, Vec<Vec<f64>>>>,
-    /// model_name -> class labels (ordinal encoding map for string targets).
-    /// Predictions are decoded back to these labels when present.
-    label_maps: RwLock<HashMap<String, Vec<String>>>,
     max_cached: usize,
 }
 
@@ -54,22 +54,20 @@ impl ModelRegistry {
             deployment_history: RwLock::new(HashMap::new()),
             snapshots: RwLock::new(Vec::new()),
             datasets: RwLock::new(HashMap::new()),
-            label_maps: RwLock::new(HashMap::new()),
             max_cached,
         }
     }
 
-    /// Record the ordinal encoding map for a string-target model.
-    pub fn insert_label_map(&self, name: &str, labels: Vec<String>) {
-        self.label_maps
-            .write()
-            .unwrap()
-            .insert(name.to_string(), labels);
+    /// Snapshot the model and its label ordering under one lock.
+    pub fn get_labeled(&self, name: &str) -> Option<LabeledModel> {
+        let mut models = self.models.write().unwrap();
+        let entry = models.get_mut(name)?;
+        entry.last_used = Instant::now();
+        Some((entry.model.clone(), entry.labels.clone()))
     }
 
-    /// Class labels for a model (None for numeric targets).
     pub fn label_map_for(&self, name: &str) -> Option<Vec<String>> {
-        self.label_maps.read().unwrap().get(name).cloned()
+        self.models.read().unwrap().get(name)?.labels.clone()
     }
 
     /// Get a model from cache or return None
@@ -85,6 +83,15 @@ impl ModelRegistry {
 
     /// Insert a model into cache, evicting LRU if at capacity
     pub fn insert(&self, name: String, model: Arc<dyn MlModel>) {
+        self.insert_labeled(name, model, None);
+    }
+
+    pub fn insert_labeled(
+        &self,
+        name: String,
+        model: Arc<dyn MlModel>,
+        labels: Option<Vec<String>>,
+    ) {
         let mut models = self.models.write().unwrap();
 
         if models.len() >= self.max_cached && !models.contains_key(&name) {
@@ -100,6 +107,7 @@ impl ModelRegistry {
         models.insert(
             name,
             CacheEntry {
+                labels,
                 model,
                 last_used: Instant::now(),
             },

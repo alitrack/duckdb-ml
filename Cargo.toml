@@ -9,7 +9,7 @@ description = "Lightweight, columnar-native, train+inference DuckDB machine lear
 duckdb = { version = "~1.10504.0", features = ["loadable-extension", "vtab-arrow", "vscalar", "vscalar-arrow"] }
 arrow = "58"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 bincode = { version = "2", features = ["serde"] }
 log = "0.4"
 env_logger = "0.11"

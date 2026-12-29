@@ -1,6 +1,7 @@
 //! Centered, unscaled PCA via thin SVD.
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PcaModel {
     /// Mean of training data (for centering)
     mean: Vec<f64>,
@@ -78,6 +79,19 @@ impl PcaModel {
         Ok(serde_json::to_string(
             &serde_json::json!({"center":self.mean,"loadings":self.components,"explained_variance_ratio":self.explained_variance_ratio,"scores":scores}),
         )?)
+    }
+
+    pub(crate) fn valid_shape(&self) -> bool {
+        let k = self.n_components();
+        k > 0
+            && k <= self.n_features()
+            && self.components.iter().all(|c| c.len() == self.n_features())
+            && self.explained_variance_ratio.len() == k
+            && self
+                .explained_variance_ratio
+                .iter()
+                .all(|&r| (0.0..=1.0 + 1e-12).contains(&r))
+            && self.explained_variance_ratio.iter().sum::<f64>() <= 1.0 + 1e-10
     }
 
     /// Transform data to k-dimensional PCA space.

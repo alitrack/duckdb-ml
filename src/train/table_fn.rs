@@ -161,6 +161,7 @@ pub fn train_and_register(
         format!("Unknown algorithm: '{algorithm_str}'. Available: linear_regression, ridge_regression, logistic_regression, decision_tree, random_forest, kmeans, knn_regressor, knn_classifier, naive_bayes, pca, lda, polynomial_regression, fuzzy_cmeans, adaboost")
     })?;
 
+    let mut label_map = None;
     let y: Vec<f64> = match serde_json::from_str::<Vec<f64>>(target_json) {
         Ok(v) => v,
         Err(_) => {
@@ -174,7 +175,7 @@ pub fn train_and_register(
             let mut unique = labels.clone();
             unique.sort();
             unique.dedup();
-            global_registry().insert_label_map(model_name, unique.clone());
+            label_map = Some(unique.clone());
             labels
                 .iter()
                 .map(|l| unique.iter().position(|u| u == l).unwrap() as f64)
@@ -222,13 +223,16 @@ pub fn train_and_register(
 
     let n_samples = x.len();
     let n_feat = n_features;
+    if algorithm == Algorithm::LogisticRegression
+        && (!y.contains(&0.0) || !y.contains(&1.0) || y.iter().any(|&v| v != 0.0 && v != 1.0))
+    {
+        return Err("binary logistic regression requires both 0 and 1 or two string classes".into());
+    }
     let result = train::train(algorithm, &x, &y, &params)?;
 
     if let Some(ref blob) = result.model_blob {
-        let registered = register_from_blob(algorithm, n_feat, n_samples, &params, blob);
-        if let Ok(arc_model) = registered {
-            global_registry().insert(model_name.to_string(), arc_model);
-        }
+        let registered = register_from_blob(algorithm, n_feat, n_samples, &params, blob)?;
+        global_registry().insert_labeled(model_name.to_string(), registered, label_map);
     } else {
         use crate::model::{
             fcm::FcmModel, lasso::LassoModel, linear::LinearModel, logistic::LogisticModel,
@@ -322,7 +326,7 @@ pub fn train_and_register(
                 return Err("Linear training result for non-linear algorithm".into());
             }
         };
-        global_registry().insert(model_name.to_string(), model);
+        global_registry().insert_labeled(model_name.to_string(), model, label_map);
     }
 
     global_registry().cache_dataset(model_name, x);

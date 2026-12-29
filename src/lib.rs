@@ -15,6 +15,7 @@ pub mod train;
 
 mod api;
 mod pca_output;
+mod portable;
 
 use duckdb::{duckdb_entrypoint_c_api, Connection, Result};
 use std::error::Error;
@@ -23,8 +24,15 @@ use std::error::Error;
 pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     log::info!("duckdb_ml v{} initializing", env!("CARGO_PKG_VERSION"));
 
-    // Ensure storage tables exist (v0.9 + v0.10 schema)
-    storage::ensure_tables(&con)?;
+    // Scoring saved artifacts needs no management tables or write access.
+    let readonly: bool = con.query_row(
+        "SELECT readonly FROM duckdb_databases() WHERE database_name = current_database()",
+        [],
+        |row| row.get(0),
+    )?;
+    if !readonly {
+        storage::ensure_tables(&con)?;
+    }
 
     // v0.9 functions
     con.register_table_function::<predict::PredictFn>("ml_predict")?;
@@ -49,6 +57,10 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     // Table-function params can't contain subqueries; scalar params can.
     con.register_scalar_function::<scalar::TrainModelFn>("ml_train_model")?;
     con.register_scalar_function::<scalar::PredictBatchValueFn>("ml_predict_batch_value")?;
+    con.register_scalar_function::<portable::Export>("ml_export_model")?;
+    con.register_scalar_function::<portable::Saved>("ml_predict_saved")?;
+    con.register_scalar_function::<portable::Coefficients>("ml_coefficients")?;
+    con.register_scalar_function::<portable::Probability>("ml_predict_proba")?;
     con.register_scalar_function::<pca_output::PcaOutputFn>("ml_pca_output")?;
     con.register_scalar_function::<scalar::OlsFn>("ml_ols")?;
 

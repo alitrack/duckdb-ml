@@ -122,6 +122,79 @@ SELECT ml_cross_validate('linear_regression',
 > `INSTALL stats_duck; LOAD stats_duck;` — it composes cleanly with `ml_*`
 > functions in the same query.
 
+## Portable scoring (source build)
+
+Train and save in a persistent DuckDB database, then reopen that database (optionally read-only) and load the same extension.
+
+```sql
+SELECT ml_train_model('risk', 'logistic_regression', '[0,0,1,1]',
+                      '[[-2],[-1],[1],[2]]', '{}');
+SELECT ml_coefficients('risk'), ml_predict_proba('risk', '[[-1],[1]]');
+CREATE TABLE saved_models AS SELECT ml_export_model('risk') AS payload;
+-- After restarting and loading ml
+SELECT ml_predict_saved(payload, '[[-1],[1]]') FROM saved_models;
+```
+
+The four functions return JSON text. Save the versioned payload explicitly.
+`ml_predict_saved` scores directly without registration, deployment state or retraining.
+Supply rows in the original feature order with the same preprocessing. Input column names,
+preprocessing and training data are outside this format. Use only trusted artifacts with
+known provenance. Validation checks structure and version, not statistical authenticity.
+
+* Regression returns `predictions`. `ml_coefficients` reports feature weights and a separate
+  intercept. Polynomial terms are grouped by feature in ascending powers through `degree`.
+* Binary logistic training requires both 0 and 1 or two distinct strings. The positive class
+  is the second entry of `classes` (sorted for strings). `ml_predict_proba` and saved scoring
+  return `positive_probability` and `predictions` with a 0.5 cutoff. Retraining replaces
+  the model and its labels together. The Rust registry now uses `insert_labeled` in place
+  of separate `insert_label_map` calls.
+* PCA returns the same fields as `ml_pca_output`. String targets are supported for export
+  only for binary logistic regression. Unsupported models and malformed rows raise errors.
+
+### Algorithm audit
+
+Run `python3 scripts/test_portable.py duckdb /absolute/path/to/ml.duckdb_extension`
+with a trusted local build. This checks training and finite prediction on a small fixture,
+explicit rejection for external formats and unsupported exports, and exact replay of the
+listed outputs across fresh CLI processes. It does not assess predictive accuracy.
+
+| Algorithm | Entry | Saved scoring v1 | Coefficients |
+|---|---|---|---|
+| `linear_regression` | `ml_train_model` | numeric | yes |
+| `ridge_regression` | `ml_train_model` | numeric | yes |
+| `elastic_net` | `ml_train_model` | numeric | yes |
+| `logistic_regression` | `ml_train_model` | probability and class | yes |
+| `multilogistic` | `ml_train_model` | — | — |
+| `ordinal` | `ml_train_model` | — | — |
+| `robust` | `ml_train_model` | numeric | yes |
+| `cox` | `ml_cox_train` | — | — |
+| `arima` | `ml_train_model` | — | — |
+| `onnx` | external (optional ONNX build) | — | — |
+| `decision_tree` | `ml_train_model` | — | — |
+| `random_forest` | `ml_train_model` | — | — |
+| `rf_classifier` | `ml_train_model` | — | — |
+| `kmeans` | `ml_train_model` | — | — |
+| `xgboost_regressor` | external XGBoost | — | — |
+| `xgboost_classifier` | external XGBoost | — | — |
+| `xgboost_regression` | `ml_train_model` | — | — |
+| `xgboost_binary` | `ml_train_model` | — | — |
+| `knn_regressor` | `ml_train_model` | — | — |
+| `knn_classifier` | `ml_train_model` | — | — |
+| `naive_bayes` | `ml_train_model` | — | — |
+| `pca` | `ml_train_model` | projection | — |
+| `lasso_regression` | `ml_train_model` | numeric | yes |
+| `mlp_regressor` | `ml_train_model` | — | — |
+| `dbscan` | `ml_train_model` | — | — |
+| `svm` | `ml_train_model` | — | — |
+| `svr` | `ml_train_model` | — | — |
+| `lda` | `ml_train_model` | — | — |
+| `polynomial_regression` | `ml_train_model` | numeric | yes |
+| `fuzzy_cmeans` | `ml_train_model` | — | — |
+| `adaboost` | `ml_train_model` | — | — |
+| `kaplan_meier` | `ml_km_train` | — | — |
+| `agglomerative` | `ml_train_model` | — | — |
+| `tsne` | `ml_train_model` | — | — |
+
 ## PCA projections (source build)
 
 ```sql

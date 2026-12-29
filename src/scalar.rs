@@ -75,8 +75,8 @@ impl VArrowScalar for PredictBatchValueFn {
 
         let x: Vec<Vec<f64>> = serde_json::from_str(features_json)
             .map_err(|e| format!("Invalid features JSON '{features_json}': {e}"))?;
-        let arc_model = crate::model::global_registry()
-            .get(model)
+        let (arc_model, label_map) = crate::model::global_registry()
+            .get_labeled(model)
             .ok_or_else(|| format!("Model '{model}' not loaded"))?;
 
         let mut preds = Vec::with_capacity(x.len());
@@ -85,7 +85,7 @@ impl VArrowScalar for PredictBatchValueFn {
         }
         // Decode ordinal encodings back to original class labels (string targets);
         // numeric targets pass through as-is.
-        let json = if let Some(labels) = crate::model::global_registry().label_map_for(model) {
+        let json = if let Some(labels) = label_map {
             let decoded: Vec<String> = preds
                 .iter()
                 .map(|&p| {
