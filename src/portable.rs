@@ -254,6 +254,8 @@ scalar!(Coefficients, 1, coefficients);
 scalar!(Probability, 2, probabilities);
 scalar!(Saved, 2, saved);
 mod named;
+use named::mixed::ols::ols_summary;
+scalar!(OlsSummary, 1, ols_summary);
 use named::mixed::{predict_mixed, train_mixed};
 scalar!(TrainMixed, 2, train_mixed);
 scalar!(PredictMixed, 2, predict_mixed);

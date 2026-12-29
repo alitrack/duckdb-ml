@@ -206,3 +206,56 @@ with tempfile.TemporaryDirectory() as tmp:
     corrupt['inner']['columns'].reverse()
     run(f"SELECT ml_predict_mixed({literal(corrupt)},{baseline});", reject='inconsistent encoded')
     run(f"SELECT ml_train_mixed('polynomial_regression',{literal(clean)});", reject='positive lambda')
+
+
+# Base R reference after median and mode fill. In R run lm(y ~ x + g)
+# with x=c(1,2,3,4,4,6,7,8), g=factor(c('B','A','A','B','A','A','B','A')).
+# Compare cbind(coef(summary(m)),confint(m)), fit statistics, diag(solve(
+# cor(model.matrix(m)[,-1]))), fitted(m) and residuals(m), in that order.
+ols_input = dict(columns=['x', 'g'], categorical=['g'], numeric_fill='median', category_fill='mode',
+                 rows=[[1, 'B'], [2, 'A'], [3, None], [4, 'B'], [None, 'A'], [6, 'A'], [7, 'B'], [8, 'A']],
+                 target=[3, 1, 2, 6, 5, 7, 8, 11])
+report = json.loads(run(f"SELECT ml_ols_summary({literal(ols_input)});"))
+terms = report['coefficients']
+if ([t['term'] for t in terms] != [[], ['x'], ['g', 'B']] or terms[0]['vif'] is not None
+        or [report[k] for k in ('n', 'df_model', 'df_residual', 'missing_cells')] != [8, 2, 5, 2]):
+    raise ValueError(report)
+values = [t[k] for t in terms for k in ('estimate', 'std_error', 't_statistic', 'p_value',
+                                        'conf_low', 'conf_high')]
+values += [report[k] for k in ('r_squared', 'adj_r_squared', 'sigma', 'f_statistic', 'f_p_value')]
+values += [t['vif'] for t in terms[1:]] + report['fitted'] + report['residuals']
+r_reference = [
+    -0.7621359223300975, 1.0853591684140151, -0.7021969726793493, 0.5138899757744378,
+    -3.5521404857964995, 2.0278686411363047, 1.296116504854369, 0.20017038018671485,
+    6.475066409152933, 0.001309316985899333, 0.7815621615139847, 1.8106708481947533,
+    1.2443365695792874, 0.9459683105993029, 1.3154104166459426, 0.24545995123376943,
+    -1.1873523867348514, 3.6760255258934262, 0.8940090490215941, 0.8516126686302317,
+    1.2848381460280016, 21.08691923152324, 0.003657395885126629, 1.016383495145631,
+    1.016383495145631, 1.7783171521035608, 1.8300970873786406, 3.12621359223301,
+    5.666666666666666, 4.422330097087379, 7.014563106796117, 9.555016181229773,
+    9.606796116504855, 1.2216828478964392, -0.8300970873786406, -1.1262135922330099,
+    0.3333333333333342, 0.5776699029126213, -0.014563106796116887, -1.5550161812297727,
+    1.3932038834951452,
+]
+for idx, (actual, ref) in enumerate(zip(values, r_reference, strict=True)):
+    if not math.isclose(actual, ref, rel_tol=1e-10, abs_tol=1e-12):
+        raise ValueError((idx, actual, ref))
+
+simple = dict(columns=['x'], rows=[[i] for i in range(5)], target=[0, 1, 2, 3, 4.00000001])
+tail_fit = json.loads(run(f"SELECT ml_ols_summary({literal(simple)});"))
+if not (0 < tail_fit['f_p_value'] < 1e-20 and math.isclose(
+        tail_fit['f_p_value'], tail_fit['coefficients'][1]['p_value'], rel_tol=1e-6)):
+    raise ValueError(tail_fit)
+for invalid, reason in [
+    (dict(simple, rows=[[1]]*5), 'constant'),
+    (dict(simple, target=[1]*5), 'constant'),
+    (dict(simple, target=[1, 2, 3, 4, 5]), 'perfect'),
+    (dict(simple, target=[1, 2]), 'target length'),
+    (dict(simple, rows=[[1], [2]], target=[5, 6]), 'degrees of freedom'),
+    (dict(simple, columns=['x', 'z'], rows=[[i, i+1e-10*(i%2)] for i in range(5)]), 'rank deficient'),
+    (dict(ols_input, numeric_fill=None), 'explicit fill'),
+    (dict(ols_input, category_fill=None), 'explicit fill'),
+    (dict(simple, standardize=True), 'unknown field'),
+]:
+    run(f"SELECT ml_ols_summary({literal(invalid)});", reject=reason)
+print('ols reference and rejection tests passed')

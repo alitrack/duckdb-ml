@@ -122,6 +122,54 @@ SELECT ml_cross_validate('linear_regression',
 > `INSTALL stats_duck; LOAD stats_duck;` — it composes cleanly with `ml_*`
 > functions in the same query.
 
+## OLS inference (source build)
+
+`ml_ols_summary(request_json)` fits ordinary least squares with an intercept and
+returns a JSON string. Supply the original observations. Saved prediction artifacts
+lack the residual information needed for inference. Existing `ml_ols` and training
+functions keep their original behavior. To get one SQL row per coefficient, run
+
+```sql
+WITH model AS (
+  SELECT ml_ols_summary('{
+    "columns":["x"], "rows":[[1],[2],[3],[4],[5]],
+    "target":[2,5,5,8,11]
+  }') AS report
+)
+SELECT value->'term' AS term,
+       (value->>'estimate')::DOUBLE AS estimate,
+       (value->>'std_error')::DOUBLE AS std_error,
+       (value->>'t_statistic')::DOUBLE AS t_statistic,
+       (value->>'p_value')::DOUBLE AS p_value,
+       (value->>'conf_low')::DOUBLE AS conf_low,
+       (value->>'conf_high')::DOUBLE AS conf_high
+FROM model, json_each(report, '$.coefficients')
+ORDER BY key::INTEGER;
+```
+
+The slope is 2.1 with standard error 0.3 and a two-sided p-value near 0.005986.
+
+* Supply `columns`, `rows` and a complete numeric `target`. For string predictors,
+  use `categorical` as in mixed training below. Missing feature cells require an
+  explicit `numeric_fill` or `category_fill` for the affected type. The report
+  includes `missing_cells`, `columns` and `rules`. Inference treats filled values
+  as observed and ignores imputation uncertainty. Prefer complete data for inference.
+* Coefficients use original units. `term` is `[]` for the intercept, `[name]` for
+  a number and `[name, level]` for an indicator relative to the first sorted label.
+  `vif` applies to each encoded predictor individually, with null for the intercept.
+  Tests use classical homoskedastic errors and fixed 95% Student t intervals.
+  Exact small-sample t and F inference assumes independent normal errors with
+  constant variance and a correctly specified conditional mean.
+* `n`, `df_model`, `df_residual`, `r_squared`, `adj_r_squared`, `sigma`,
+  `f_statistic` and `f_p_value` describe the whole fit. `fitted` and `residuals`
+  follow input order. The F test compares against the intercept-only model.
+* Predictors are centered and normalized internally for SVD. `condition_number`
+  excludes the intercept. The query rejects constant columns, nonpositive residual
+  degrees of freedom, condition numbers at least 1e8, residual sums of squares
+  at or below 1e-24 times the centered total, and out-of-range arithmetic.
+  The mixed encoder limits below apply. Include only the rows needed for one fit
+  as all observations and diagnostics are held in memory.
+
 ## Mixed features and missing values (source build)
 
 `ml_train_mixed` fits the encoder and the model on the same training rows. Split off

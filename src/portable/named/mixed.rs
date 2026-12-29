@@ -216,8 +216,9 @@ fn encode(
     })
 }
 
-pub(in crate::portable) fn train_mixed(algo: &str, json: &str) -> Res<String> {
-    let input: Input = serde_json::from_str(json)?;
+pub(in crate::portable) mod ols;
+
+fn prepare(algo: &str, input: &Input) -> Res<(Vec<Rule>, Batch)> {
     let names = schema(&input.columns)?;
     if names.len() > 1024 {
         return Err("mixed expansion exceeds 1024 features".into());
@@ -245,7 +246,7 @@ pub(in crate::portable) fn train_mixed(algo: &str, json: &str) -> Res<String> {
         .columns
         .iter()
         .enumerate()
-        .map(|(j, c)| learn(&input, j, input.categorical.contains(c)))
+        .map(|(j, c)| learn(input, j, input.categorical.contains(c)))
         .collect::<Res<Vec<_>>>()?;
     let batch = encode(
         &input.columns,
@@ -254,6 +255,12 @@ pub(in crate::portable) fn train_mixed(algo: &str, json: &str) -> Res<String> {
         &input.columns,
         &input.rows,
     )?;
+    Ok((rules, batch))
+}
+
+pub(in crate::portable) fn train_mixed(algo: &str, json: &str) -> Res<String> {
+    let input: Input = serde_json::from_str(json)?;
+    let (rules, batch) = prepare(algo, &input)?;
     if algo == "polynomial_regression"
         && input.params.get("degree").copied().unwrap_or(2.) * batch.columns.len() as f64 > 1024.
     {

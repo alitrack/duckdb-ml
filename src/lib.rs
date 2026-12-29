@@ -67,6 +67,7 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     con.register_scalar_function::<portable::Probability>("ml_predict_proba")?;
     con.register_scalar_function::<pca_output::PcaOutputFn>("ml_pca_output")?;
     con.register_scalar_function::<scalar::OlsFn>("ml_ols")?;
+    con.register_scalar_function::<portable::OlsSummary>("ml_ols_summary")?;
 
     // v0.14: embedding capability (AD-001)
     #[cfg(feature = "onnx")]
