@@ -377,3 +377,58 @@ for algo, invalid, reason in [
     ('ridge_regression', ols_input, 'ml_fit_summary requires'),
 ]:
     run(f"SELECT ml_fit_summary('{algo}',{literal(invalid)});", reject=reason)
+
+# R lm reference after median/mode fills. X=model.matrix(m); h=hatvalues(m); e=resid(m)
+# A=solve(crossprod(X),t(X)); ci=predict(m,nd,interval='confidence')
+# hc=sapply(list(e,e*sqrt(nrow(X)/df.residual(m)),e/sqrt(1-h),e/(1-h)),
+#           function(w) sqrt(rowSums(sweep(A,2,w,'*')^2)))
+# c(h,rstandard(m),rstudent(m),cooks.distance(m),dffits(m),diag(solve(cor(X[,-1]))),
+#   hc,t(ci),t(predict(m,nd,interval='prediction')[,2:3]))
+fixture = json.loads((root / 'scripts/ols_diagnostics.json').read_text())
+for training, newdata, expected in zip(
+    [ols_input, fixture['mtcars']],
+    [dict(columns=['g','x'], rows=[[None,None],['B',3.5],['A',20]]),
+     dict(columns=['hp','wt'], rows=[[120,3],[200,1],[300,6]])],
+    fixture['reference'], strict=True,
+):
+    with tempfile.TemporaryDirectory() as tmp:
+        db = Path(tmp) / 'diag.db'
+        detail = json.loads(run(f"CREATE TABLE fits AS SELECT ml_ols_diagnostics({literal(training)}) result; "
+                                "SELECT result FROM fits;", db))
+        model = detail['interval_model']
+        original = json.loads(run(f"SELECT ml_fit_summary('linear_regression',{literal(training)});"))
+        diag = detail['report'].pop('diagnostics')
+        if detail['report'] != original['report'] or model['artifact'] != original['artifact']:
+            raise ValueError('changed original fit')
+        spans = json.loads(run(f"SELECT ml_ols_intervals(result->'interval_model',{literal(newdata)}) "
+                               "FROM fits;", db, readonly=True))
+        points = json.loads(run(f"SELECT ml_predict_mixed({literal(model['artifact'])},{literal(newdata)});"))
+        if spans['confidence'] != 0.95 or [v['fit'] for v in spans['rows']] != points['predictions']:
+            raise ValueError('interval center mismatch')
+        values = [v[k] for k in ['leverage','rstandard','rstudent','cooks_distance','dffits'] for v in diag['rows']]
+        values += [v['vif'] for v in original['report']['coefficients'][1:]]
+        values += [v for k in ['HC0','HC1','HC2','HC3'] for v in diag['robust_se'][k]]
+        values += [v[k] for v in spans['rows'] for k in ['fit','conf_low','conf_high']]
+        values += [v[k] for v in spans['rows'] for k in ['pred_low','pred_high']]
+        errors = []
+        for i, (got, want) in enumerate(zip(values, expected, strict=True)):
+            if not math.isfinite(got) or not math.isclose(got, want, abs_tol=1e-10, rel_tol=1e-10):
+                raise ValueError((i, got, want))
+            errors.append(abs(got-want))
+        print('OLS R reference', len(values), 'max_abs', max(errors))
+        for change, reason in [({'scales': [0,1]}, 'invalid interval geometry'),
+                               ({'means': []}, 'invalid interval geometry'),
+                               ({'factors': [0]*4}, 'singular interval geometry'),
+                               ({'factors': [2,0,0,1]}, 'inconsistent interval geometry')]:
+            broken = dict(model, geometry={**model['geometry'], **change})
+            run(f"SELECT ml_ols_intervals({literal(broken)},{literal(newdata)});", reject=reason)
+
+for invalid_request, reason in [
+    (offset, 'unstable interval centering'),
+    (dict(columns=['x'], rows=[[1],[2],[3]], target=[1,2,4]), 'two residual degrees'),
+    (dict(columns=['x'], rows=[[0],[0],[0],[0],[1]], target=[1,2,3,2,4]), 'unit leverage'),
+    (dict(columns=['x'], rows=[[1],[2],[3],[4],[5]], target=[1,2,3,4,7]), 'deleted variance'),
+    (dict(columns=['x'], rows=[[1]]*5, target=[1,2,3,4,7]), 'constant'),
+    (dict(columns=['x','z'], rows=[[i,2*i] for i in range(5)], target=[1,2,3,4,7]), 'rank deficient'),
+]:
+    run(f"SELECT ml_ols_diagnostics({literal(invalid_request)});", reject=reason)

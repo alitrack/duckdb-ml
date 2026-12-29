@@ -47,6 +47,11 @@ pub(in crate::portable) fn fit_summary(algorithm: &str, input: &str) -> Res<Stri
         "logistic_regression" => fit_logit(input)?,
         _ => return Err("ml_fit_summary requires linear_regression or logistic_regression".into()),
     };
+    let (artifact, report) = export(fit, algorithm, input)?;
+    Ok(json!({"artifact":artifact,"report":report}).to_string())
+}
+
+pub(super) fn export(fit: Fit, algorithm: &str, input: &str) -> Res<(Value, Value)> {
     let logistic = algorithm == "logistic_regression";
     // Both solvers already undid centering/scaling. Applying it again here
     // would change the meaning of the reported slopes and intercept.
@@ -84,7 +89,7 @@ pub(in crate::portable) fn fit_summary(algorithm: &str, input: &str) -> Res<Stri
         "predictions"
     };
     check(&fit.report["fitted"], &replay[field], logistic)?;
-    Ok(json!({"artifact":artifact,"report":fit.report}).to_string())
+    Ok((artifact, fit.report))
 }
 
 #[cfg(test)]

@@ -67,6 +67,8 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     con.register_scalar_function::<portable::Probability>("ml_predict_proba")?;
     con.register_scalar_function::<pca_output::PcaOutputFn>("ml_pca_output")?;
     con.register_scalar_function::<scalar::OlsFn>("ml_ols")?;
+    con.register_scalar_function::<portable::OlsDiagnostics>("ml_ols_diagnostics")?;
+    con.register_scalar_function::<portable::OlsIntervals>("ml_ols_intervals")?;
     con.register_scalar_function::<portable::OlsSummary>("ml_ols_summary")?;
     con.register_scalar_function::<portable::LogitSummary>("ml_logit_summary")?;
     con.register_scalar_function::<portable::FitSummary>("ml_fit_summary")?;

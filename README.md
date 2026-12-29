@@ -200,6 +200,39 @@ be unreliable for small samples or sparse events.
 * This analysis refits raw data independently of the gradient-descent prediction
   trainer. It does not attach inference to saved weights or change existing models.
 
+## OLS influence and prediction intervals (source build)
+
+Use `ml_ols_diagnostics(request_json)` for one OLS fit with the same inputs as
+`ml_ols_summary`. Save `interval_model` separately to score future rows in another
+process. Its nested `artifact` remains a v3 model for `ml_predict_mixed`.
+
+```sql
+CREATE TEMP TABLE reg AS
+SELECT ml_ols_diagnostics('{
+  "columns":["x"], "rows":[[1],[2],[3],[4],[5]], "target":[2,5,5,8,11]
+}') AS result;
+SELECT result->'report'->'diagnostics' AS diagnostics FROM reg;
+SELECT ml_ols_intervals(result->'interval_model',
+  '{"columns":["x"],"rows":[[3],[6]]}') FROM reg;
+```
+
+* `report.diagnostics.rows` follows training order. Each row gives leverage,
+  internally and externally studentized residuals (`rstandard`, `rstudent`),
+  `cooks_distance` and `dffits`. VIF remains per encoded slope in `report.coefficients`.
+* `report.diagnostics.robust_se` contains HC0 through HC3 in coefficient order,
+  intercept first. Reported tests and intervals still use classical standard errors.
+* `ml_ols_intervals(interval_model, batch_json)` accepts the same raw columns and
+  rows as `ml_predict_mixed`. Each `fit` has pointwise 95% limits for the mean
+  (`conf_low`, `conf_high`) and a new independent observation (`pred_low`, `pred_high`).
+  Both use the Student t distribution under classical homoskedastic normal errors.
+* Keep the complete trusted interval model together. Its version 1 geometry stores
+  sample size, residual scale, centers, scales and a column-major SVD factor, without
+  training rows. Structural checks cannot authenticate edited values. A plain v3
+  model lacks this information. Geometry storage grows quadratically in encoded width.
+* Detailed fits reject residual df below two, near-unit leverage, unstable deleted
+  variance or extreme centering offsets. Use the ordinary summary for classical
+  inference if applicable. Indistinguishable or non-finite bounds raise an error.
+
 ## OLS inference (source build)
 
 `ml_ols_summary(request_json)` fits ordinary least squares with an intercept and

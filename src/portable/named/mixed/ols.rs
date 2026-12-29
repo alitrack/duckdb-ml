@@ -16,6 +16,13 @@ pub(in crate::portable) fn ols_summary(json: &str, _: &str) -> Res<String> {
 }
 
 pub(super) fn fit_ols(json: &str) -> Res<Fit> {
+    Ok(solve(json, false)?.0)
+}
+
+pub(super) fn solve(
+    json: &str,
+    detailed: bool,
+) -> Res<(Fit, Option<super::diagnostics::Geometry>)> {
     let Design {
         columns,
         rules,
@@ -115,7 +122,7 @@ pub(super) fn fit_ols(json: &str) -> Res<Fit> {
     {
         return Err("invalid OLS diagnostics".into());
     }
-    let report = json!({
+    let mut report = json!({
         "n": n,
         "df_model": p,
         "df_residual": df,
@@ -133,14 +140,39 @@ pub(super) fn fit_ols(json: &str) -> Res<Fit> {
         "rules": rules,
         "missing_cells": missing
     });
-    Ok(Fit {
-        report,
-        columns,
-        rules,
-        terms: names,
-        intercept,
-        slopes: slopes.as_slice().to_vec(),
-    })
+    let geometry = if detailed {
+        // Reject offsets that would lose the training center when serialized.
+        if means
+            .iter()
+            .zip(scales.iter())
+            .any(|(m, s)| m.abs() * f64::EPSILON > 1e-8 * s)
+        {
+            return Err("unstable interval centering; recenter predictors first".into());
+        }
+        let u = svd.u.ok_or("missing left singular vectors")?;
+        report["diagnostics"] =
+            super::diagnostics::influence(&u, &factors, &means, &scales, &residual, sigma)?;
+        Some(super::diagnostics::Geometry {
+            n,
+            sigma,
+            means: means.as_slice().to_vec(),
+            scales: scales.as_slice().to_vec(),
+            factors: factors.as_slice().to_vec(),
+        })
+    } else {
+        None
+    };
+    Ok((
+        Fit {
+            report,
+            columns,
+            rules,
+            terms: names,
+            intercept,
+            slopes: slopes.as_slice().to_vec(),
+        },
+        geometry,
+    ))
 }
 
 #[cfg(test)]
