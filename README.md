@@ -65,7 +65,7 @@ SELECT ml_assoc_rules(
 | **Dim Reduction** | `pca` (unsupervised), `lda` (supervised, generalized eigenproblem S_b v = λ S_w v, ridge-Cholesky + deflated power iteration), `tsne` (nonlinear 2D embedding, deterministic; predict = nearest-row embedding) |
 | **External** | `xgboost_regressor`, `xgboost_classifier` (load via `ml_load_xgboost`), `onnx` (load via `ml_load_onnx`) |
 
-## Paired model comparisons (source build)
+## Paired model comparisons (v0.4.0)
 
 ```sql
 SELECT ml_compare('{
@@ -105,7 +105,7 @@ assumption. Inference excludes training uncertainty.
   Intervals are marginal, without multiplicity adjustment. Limits are 500,000
   scores and 10 million rows × model pairs × repeats for bootstrap.
 
-## Prediction diagnostics (source build)
+## Prediction diagnostics (v0.4.0)
 
 ```sql
 SELECT ml_binary_eval('{
@@ -142,7 +142,7 @@ SELECT ml_regression_eval('{
   predictions, repeated observations or clustered subjects as independent-sample
   confidence intervals.
 
-## Binary probability evaluation (source build)
+## Binary probability evaluation (v0.4.0)
 
 `ml_binary_eval(request_json)` accepts aligned, nonempty `target` (numeric 0/1,
 both classes required) and `positive_probability` (probability of event 1 in
@@ -180,7 +180,7 @@ SELECT ml_binary_eval('{
 * The full JSON request and response must fit in memory. One sort serves both
   curves and calibration. Output grows with the number of distinct probabilities.
 
-## Portable multiclass models (source build)
+## Portable multiclass models (v0.4.0)
 
 Use `multilogistic`, `rf_multiclass` or `xgboost_multiclass` with
 `ml_train_named` / `ml_train_mixed` and the matching prediction function.
@@ -212,7 +212,7 @@ order. Limits are 10 million rows × repeats × classes and 5 million
 folds × repeats × classes². Run `python3 scripts/test_multiclass.py duckdb
 /path/to/ml.duckdb_extension --sklearn` for the optional reference check.
 
-## Explaining saved mixed models (source build)
+## Explaining saved mixed models (v0.4.0)
 
 Use a supervised v3 artifact from `ml_train_mixed` or `(result->'model')::VARCHAR`
 from `ml_tune`. All three functions reuse its imputation rules, encoding and
@@ -265,7 +265,7 @@ SELECT ml_explain_mixed(m, '{"columns":["x"],"row":[4],
   in memory. Run `python3 scripts/test_explain.py CLI EXTENSION` for the
   exhaustive three-feature coalition check and cross-process SQL tests.
 
-## Model selection with `ml_tune` (source build)
+## Model selection with `ml_tune` (v0.4.0)
 
 ```sql
 CREATE TEMP TABLE search_result AS SELECT ml_tune('{
@@ -314,7 +314,7 @@ combinations, failed fits or undefined objectives abort the search. Requests and
 results are held in memory. Run `python3 scripts/test_tune.py CLI EXTENSION`
 for cross-process replay, fold isolation and negative tests.
 
-## Resampling mixed features (source build)
+## Resampling mixed features (v0.4.0)
 
 ```sql
 SELECT ml_resample('tree_classifier', '{
@@ -408,7 +408,7 @@ SELECT ml_cross_validate('linear_regression',
 > `INSTALL stats_duck; LOAD stats_duck;` — it composes cleanly with `ml_*`
 > functions in the same query.
 
-## Fit once for inference and prediction (source build)
+## Fit once for inference and prediction (v0.4.0)
 
 `ml_fit_summary(algorithm, request_json)` returns one JSON string with two objects.
 `report` is the same statistical output as `ml_ols_summary` or `ml_logit_summary`.
@@ -448,7 +448,7 @@ For B and A the predicted event probabilities are approximately 0.75 and 0.25.
   class boundary can cause an error even if inference alone succeeds. This check
   adds a scoring pass and requires the input and predictions to fit in memory.
 
-## Binary logistic inference (source build)
+## Binary logistic inference (v0.4.0)
 
 `ml_logit_summary(request_json)` fits an unpenalized Bernoulli model with an
 intercept and a logit link. Supply independent observations with both numeric
@@ -486,7 +486,7 @@ be unreliable for small samples or sparse events.
 * This analysis refits raw data independently of the gradient-descent prediction
   trainer. It does not attach inference to saved weights or change existing models.
 
-## OLS influence and prediction intervals (source build)
+## OLS influence and prediction intervals (v0.4.0)
 
 Use `ml_ols_diagnostics(request_json)` for one OLS fit with the same inputs as
 `ml_ols_summary`. Save `interval_model` separately to score future rows in another
@@ -519,7 +519,7 @@ SELECT ml_ols_intervals(result->'interval_model',
   variance or extreme centering offsets. Use the ordinary summary for classical
   inference if applicable. Indistinguishable or non-finite bounds raise an error.
 
-## OLS inference (source build)
+## OLS inference (v0.4.0)
 
 `ml_ols_summary(request_json)` fits ordinary least squares with an intercept and
 returns a JSON string. Supply the original observations. Saved prediction artifacts
@@ -567,7 +567,7 @@ The slope is 2.1 with standard error 0.3 and a two-sided p-value near 0.005986.
   The mixed encoder limits below apply. Include only the rows needed for one fit
   as all observations and diagnostics are held in memory.
 
-## Mixed features and missing values (source build)
+## Mixed features and missing values (v0.4.0)
 
 `ml_train_mixed` fits the encoder and the model on the same training rows. Split off
 validation data before calling it. Save its v3 JSON string and pass raw rows to
@@ -606,7 +606,7 @@ SELECT ml_predict_mixed(m, '{
   1,024 encoded features and 10 million encoded cells per batch before polynomial
   expansion. Polynomial expansion also has a 1,024-feature limit. Use bounded batches.
 
-## Named features and preprocessing (source build)
+## Named features and preprocessing (v0.4.0)
 
 `ml_train_named(algorithm, training_json)` returns a self-contained v2 JSON string.
 It trains in a private registry and does not replace any live model. Persist that string
@@ -642,7 +642,7 @@ SELECT ml_predict_named(artifact, '{
 * The positional v1 APIs below retain their existing behavior. Keep the two formats
   separate. An old artifact cannot recover missing feature names or training statistics.
 
-## Portable scoring (source build)
+## Portable scoring (v0.4.0)
 
 Train and save in a persistent DuckDB database, then reopen that database (optionally read-only) and load the same extension.
 
@@ -745,7 +745,7 @@ listed outputs across fresh CLI processes. It does not assess predictive accurac
 | `agglomerative` | `ml_train_model` | — | — |
 | `tsne` | `ml_train_model` | — | — |
 
-## PCA projections (source build)
+## PCA projections (v0.4.0)
 
 ```sql
 SELECT ml_train_model('axes', 'pca', '[]',
@@ -1087,6 +1087,13 @@ Result JSON: `{"results":[{"row_id":1,"score":0.99},...],"scanned":N,
 - **Mendelian Randomization** — ivw, mr-egger, weighted median, 2SLS, presso-style outlier screening, Steiger directionality (validated against R TwoSampleMR)
 
 ## Release notes
+
+**v0.4.0**
+
+- Score held-out rows in `ml_cross_validate`. Recompute regression CV metrics produced by v0.3.1 before using them to select models.
+- Save supported models for scoring across sessions, including fitted preprocessing for mixed features. See the algorithm audit above for coverage.
+- Inspect PCA projections, fit OLS and logistic summaries, and evaluate binary and multiclass predictions.
+- Resample independent rows, tune on shared folds, explain predictions and compare paired scores. Grouped and time-ordered splits are not supported by `ml_resample`.
 
 **v0.3.1** (2026-12-09)
 

@@ -2,13 +2,13 @@
 # Consumer-side pinned copy of the duckdb-ml surface.
 # Regenerate: python3 scripts/gen_packs.py --write   (CI: --check)
 extension: ml
-cargo_version: "0.2.2"
+cargo_version: "0.4.0"
 duckdb_target: "v1.5.4"
 
 counts:
-  functions: 24
-  algorithms: 34
-  trainer_variants: 34
+  functions: 60
+  algorithms: 35
+  trainer_variants: 35
 
 checks:
   declared_but_not_trainable: []
@@ -16,29 +16,65 @@ checks:
 
 sql_functions:
   - ml_assoc_rules
+  - ml_binary_eval
+  - ml_cochran_q
+  - ml_coefficients
   - ml_compare
   - ml_cox_train
   - ml_cross_validate
   - ml_deploy
   - ml_embed
   - ml_embed_sentence
+  - ml_explain_mixed
+  - ml_export_model
+  - ml_fit_summary
+  - ml_iv_2sls
+  - ml_ivw
   - ml_km_train
+  - ml_leiden
   - ml_list_models
   - ml_list_snapshots
   - ml_load_onnx
   - ml_load_sentence
   - ml_load_xgboost
+  - ml_logit_summary
   - ml_metrics
+  - ml_mr_egger
+  - ml_mr_leave_one_out
+  - ml_mr_mediation
+  - ml_mr_presso
+  - ml_multiclass_eval
+  - ml_mv_residual
+  - ml_mvmr_ivw
+  - ml_mvmr_strength
   - ml_ols
+  - ml_ols_diagnostics
+  - ml_ols_intervals
+  - ml_ols_summary
+  - ml_partial_dependence
+  - ml_pca_output
+  - ml_permutation_importance
   - ml_predict
   - ml_predict_batch
   - ml_predict_batch_value
+  - ml_predict_mixed
+  - ml_predict_named
+  - ml_predict_proba
+  - ml_predict_saved
+  - ml_radial_mr
+  - ml_regression_eval
+  - ml_resample
   - ml_similarity_value
   - ml_smote
   - ml_snapshot
+  - ml_steiger
   - ml_train
+  - ml_train_mixed
   - ml_train_model
+  - ml_train_named
+  - ml_tune
   - ml_voting
+  - ml_weighted_median
 
 algorithms:
   - name: adaboost
@@ -99,6 +135,8 @@ algorithms:
     variant: SVM
   - name: svr
     variant: SVR
+  - name: tree_classifier
+    variant: DecisionTreeClassifier
   - name: tsne
     variant: TSNE
   - name: xgboost_binary
@@ -109,4 +147,4 @@ algorithms:
     variant: XGBoostRegression
   - name: xgboost_regressor
     variant: XGBoostRegressor
-# pack_sha256: 1b17b60b3a461cde
+# pack_sha256: 0125121c308b638f
