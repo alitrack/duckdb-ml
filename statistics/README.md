@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 23 macros. The complete set has 56 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 24 macros. The complete set has 57 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -135,7 +135,7 @@ FROM ml_stat_score_gam_gaussian((SELECT model FROM smooth), [0,2.5,7]);
 
 This fits an intercept and one unweighted `s(x, bs='tp', k=...)` with Gaussian errors, identity link and second-derivative penalty. Pass aligned finite `x` and `y` lists. The native equivalent is `ml_gam_gaussian` with one JSON string containing `x`, `y` and optional `k` (default 10). The optional `at` grid requests inference. Select 3 to 64 basis functions, at most the number of distinct inputs and strictly below the row count. The dense eigensolver supports up to 512 distinct inputs and 20,000 rows. Larger or numerically deficient designs raise errors.
 
-The solver retains the largest absolute cubic-kernel eigenvalues, removes the constant and linear constraints from the penalized part and minimizes generalized cross-validation by a log grid and local refinement including both limiting fits. `edf` includes the intercept. Numerically affine responses use the unpenalized line. The search may select a different minimum from other optimizers. Weights, multiple smooths, REML and other families are outside this interface.
+The solver retains the largest absolute cubic-kernel eigenvalues, removes the constant and linear constraints from the penalized part and minimizes generalized cross-validation by a log grid and local refinement including both limiting fits. `edf` includes the intercept. Numerically affine responses use the unpenalized line. The search may select a different minimum from other optimizers. Multiple smooths, REML and other families are outside this interface.
 
 ### Gaussian smooth inference
 
@@ -153,3 +153,16 @@ Pass 1 to 4096 finite evaluation points to a current source build. This returns 
 Each point retains input order and reports the fitted mean, conditional Bayesian standard error and pointwise normal 95% limits with smoothing held fixed. These intervals exclude new observation noise and are not simultaneous bands. Store the points for offline use. The compact model alone replays point estimates only. Inference rejects numerically affine responses and effectively zero residual variation in the full basis. Use the fit interface for point estimates in those cases.
 
 Save the typed `model` with `COPY smooth TO 'smooth.parquet' (FORMAT PARQUET)`. In a new session load `core.sql`, restore `smooth` with `CREATE TEMP TABLE smooth AS FROM 'smooth.parquet'` and repeat the scoring query. Scoring uses SQL only, with linear continuation outside the observed range. See [the independent replay test](tests/gam.sh).
+
+### Prior weights for Gaussian fits
+
+```sql
+CREATE TEMP TABLE weighted_curve AS FROM ml_stat_fit_weighted_gam_gaussian(
+ [0,1,2,3,4,5,6,7], [0.1,1,1.3,1,0.2,-0.6,-1,-0.8], [1,2,1,3,1,2,1,1], 5);
+SELECT edf,gcv,scale_est,adjusted_r_squared,deviance_explained FROM weighted_curve;
+FROM ml_stat_score_gam_gaussian((SELECT model FROM weighted_curve), [0,2.5,7]);
+```
+
+Use a current source build. Supply one finite positive prior weight per row in the same order as `x` and `y`. The native JSON request accepts `weights` alongside `x`, `y` and optional `k`. The fitter keeps the original weight scale and uses the actual row count in GCV. Multiplying all weights by a constant scales GCV and residual variance by that factor. The model's `weights` field stores radial coefficients for ordinary SQL replay. Scoring needs no observation weights.
+
+Deviance explained compares weighted residual and null sums of squares. For adjusted R², the calculation follows `summary.gam` by taking the sample variances of residuals and deviations from the weighted response mean after multiplying each by its row's square root weight. Both ratios are NULL for a constant response. Zero weights and weighted inference (`at` with `weights`) are unsupported and raise errors.

@@ -1,4 +1,4 @@
-//! Unweighted Gaussian GAM with one order-two thin plate smooth.
+//! Gaussian GAM with one order-two thin plate smooth.
 use super::Res;
 use nalgebra::{DMatrix as Mat, DVector as VecD, SymmetricEigen};
 use serde::Deserialize;
@@ -10,6 +10,7 @@ struct Input {
     y: Vec<f64>,
     k: Option<usize>,
     at: Option<Vec<f64>>,
+    weights: Option<Vec<f64>>,
 }
 
 // Minimize GCV over a log grid and refine the best cell. Compare both limits.
@@ -52,7 +53,13 @@ fn choose(d: &VecD<f64>, z: &VecD<f64>, rss: f64, n: f64) -> (VecD<f64>, f64, f6
 }
 
 pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
-    let Input { x, y, k, at } = serde_json::from_str(s)?;
+    let Input {
+        x,
+        y,
+        k,
+        at,
+        weights: prior,
+    } = serde_json::from_str(s)?;
     let n = x.len();
     let k = k.unwrap_or(10);
     if n != y.len()
@@ -63,6 +70,16 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
     {
         return Err("gam: require finite aligned x,y with 3 <= k <= 64 and k < n <= 20000".into());
     }
+    if prior.is_some() && at.is_some() {
+        return Err("gam: weighted inference is unsupported".into());
+    }
+    let weighted = prior.is_some();
+    let prior = VecD::from_vec(prior.unwrap_or_else(|| vec![1.; n]));
+    let total = prior.sum();
+    if prior.len() != n || !total.is_finite() || prior.iter().any(|&v| !v.is_finite() || v <= 0.) {
+        return Err("gam: require one finite positive weight per row and finite weight sum".into());
+    }
+    let root = prior.map(f64::sqrt);
     let mut knots = x.clone();
     knots.sort_by(f64::total_cmp);
     knots.dedup();
@@ -115,25 +132,42 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
     let mut b = Mat::from_fn(n, k - 2, |i, j| basis[(idx[i], j)]);
     // Remove the unpenalized intercept and linear trend before SVD.
     let x = VecD::from_fn(n, |i, _| knots[idx[i]]);
-    let xm = x.mean();
-    let xc = x.add_scalar(-xm);
+    let xm = if weighted {
+        prior.dot(&x) / total
+    } else {
+        x.mean()
+    };
+    let xc = x.add_scalar(-xm).component_mul(&root);
     let y = VecD::from_vec(y);
-    let ym = y.mean();
-    let yc = y.add_scalar(-ym);
+    let constant = y.iter().all(|v| *v == y[0]);
+    let ym = if !weighted {
+        y.mean()
+    } else if constant {
+        y[0]
+    } else {
+        prior.dot(&y) / total
+    };
+    let yc = y.add_scalar(-ym).component_mul(&root);
     if !yc.norm_squared().is_finite() {
         return Err("gam: response overflow".into());
     }
     let xx = xc.norm_squared();
     let slope = xc.dot(&yc) / xx;
     let variation = yc.norm_squared();
-    let target = yc - &xc * slope;
+    let target = &yc - &xc * slope;
     let affine = target.norm_squared() <= 1e-26 * variation;
     let mut means = VecD::zeros(k - 2);
     let mut slopes = VecD::zeros(k - 2);
     for (j, mut v) in b.column_iter_mut().enumerate() {
-        means[j] = v.mean();
+        // Transform the design and response by sqrt(prior) before projection.
+        means[j] = if weighted {
+            prior.dot(&v) / total
+        } else {
+            v.mean()
+        };
+        v.component_mul_assign(&root);
         slopes[j] = xc.dot(&v) / xx;
-        v.add_scalar_mut(-means[j]);
+        v.axpy(-means[j], &root, 1.);
         v.axpy(-slopes[j], &xc, 1.);
     }
     let svd = b
@@ -146,7 +180,7 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
         return Err("gam: deficient design rank".into());
     }
     let z = q.transpose() * &target;
-    let rss = (target - &q * &z).norm_squared();
+    let rss = (&target - &q * &z).norm_squared();
     let (h, edf, gcv) = if affine {
         (
             VecD::zeros(k - 2),
@@ -168,6 +202,23 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
         return Err("gam: nonfinite result".into());
     }
     let mut out = serde_json::json!({"n":n,"k":k,"edf":edf,"gcv":gcv,"model":{"kind":"gaussian-tp-v1","origin":origin,"span":span,"knots":knots,"weights":weights.as_slice(),"intercept":intercept,"linear":linear}});
+    if weighted {
+        let rdf = n as f64 - edf;
+        let scale = gcv * (rdf / n as f64);
+        out["scale_est"] = scale.into();
+        // summary.gam centers the square-root-weighted deviations again for R².
+        if !constant {
+            let residual = target - &q * h.component_mul(&z);
+            let ratio = residual.variance() / yc.variance();
+            let adj = 1. - ratio * ((n - 1) as f64 / rdf);
+            let dev = 1. - residual.norm_squared() / variation;
+            if !adj.is_finite() || !dev.is_finite() {
+                return Err("gam: unresolved weighted variance".into());
+            }
+            out["adjusted_r_squared"] = adj.into();
+            out["deviance_explained"] = dev.into();
+        }
+    }
     if let Some(grid) = at {
         use statrs::distribution::{ContinuousCDF, FisherSnedecor, StudentsT};
         if grid.is_empty() || grid.len() > 4096 {
@@ -308,6 +359,34 @@ mod tests {
         assert_eq!(p, smooth_test(&[1., -2., 0.5], 2.4, 30.).unwrap());
         // mgcv 1.9-1 testStat(c(3,4,.5),diag(3),diag(c(9,4,1)),rank=2.4,res.df=30)
         assert!((p - 0.1317061871777757).abs() < 1e-5);
+    }
+    #[test]
+    fn prior_weights() {
+        let run = |weights: Vec<f64>| {
+            gam_gaussian(
+                &serde_json::json!({"x":[1,2,3,4,5,6],"y":[2,5,3,6,7,8],"k":4,"weights":weights})
+                    .to_string(),
+                "",
+            )
+        };
+        for bad in [
+            vec![],
+            vec![1.; 5],
+            vec![1., 2., 3., 4., 5., 0.],
+            vec![-1.; 6],
+        ] {
+            assert!(run(bad).is_err());
+        }
+        let parse = |v| serde_json::from_str::<serde_json::Value>(&run(v).unwrap()).unwrap();
+        let a = parse(vec![1., 2., 3., 1., 2., 3.]);
+        let b = parse(vec![2., 4., 6., 2., 4., 6.]);
+        assert!((a["edf"].as_f64().unwrap() - b["edf"].as_f64().unwrap()).abs() < 1e-5);
+        assert!((2. * a["gcv"].as_f64().unwrap() - b["gcv"].as_f64().unwrap()).abs() < 1e-6);
+        assert!(gam_gaussian(
+            r#"{"x":[1,2,3,4],"y":[1,2,3,4],"k":3,"weights":[1,2,3,4],"at":[1]}"#,
+            ""
+        )
+        .is_err());
     }
     #[test]
     fn rejects_invalid() {

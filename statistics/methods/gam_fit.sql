@@ -34,3 +34,15 @@ WITH computed AS MATERIALIZED (
 SELECT (r->>'n')::BIGINT AS n,(r->>'k')::INT AS k,(r->>'edf')::DOUBLE AS edf,
  (r->>'gcv')::DOUBLE AS gcv,(r->'model')::STRUCT(kind VARCHAR,origin DOUBLE,span DOUBLE,
  knots DOUBLE[],weights DOUBLE[],intercept DOUBLE,linear DOUBLE) AS model,info.* FROM parsed;
+
+CREATE OR REPLACE TEMP MACRO ml_stat_fit_weighted_gam_gaussian(x0,y0,weights0,k0 := 10) AS TABLE
+WITH fitted AS MATERIALIZED (
+ SELECT ml_gam_gaussian(json_object('x',x0,'y',y0,'k',k0,'weights',
+   IF(weights0 IS NULL,error('gam: missing weights'),weights0))::VARCHAR)::JSON AS r
+)
+SELECT (r->>'n')::BIGINT AS n,(r->>'k')::INT AS k,(r->>'edf')::DOUBLE AS edf,
+ (r->>'gcv')::DOUBLE AS gcv,(r->'model')::STRUCT(kind VARCHAR,origin DOUBLE,span DOUBLE,
+ knots DOUBLE[],weights DOUBLE[],intercept DOUBLE,linear DOUBLE) AS model,
+ n-edf AS residual_df,edf-1 AS smooth_edf,(r->>'scale_est')::DOUBLE AS scale_est,
+ (r->>'adjusted_r_squared')::DOUBLE AS adjusted_r_squared,
+ (r->>'deviance_explained')::DOUBLE AS deviance_explained FROM fitted;

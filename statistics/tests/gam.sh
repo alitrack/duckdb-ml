@@ -31,6 +31,10 @@ CREATE TEMP TABLE weak_signal AS SELECT list(x ORDER BY i) AS xs,
  FROM (SELECT i,ceil(i/2.0)/32.0 AS x FROM range(1,65) t(i));
 SELECT IF(abs(smooth_p-0.1851788622948431)<1e-5,'GAM smooth OK',error('gam smooth'))
  FROM ml_stat_infer_gam_gaussian((SELECT xs FROM weak_signal),(SELECT ys FROM weak_signal),[0.5]);
+COPY (FROM ml_stat_fit_weighted_gam_gaussian((SELECT xs FROM inputs),(SELECT ys FROM inputs),
+ (SELECT list(1+(i%5)*0.4 ORDER BY i) FROM range(1,65) t(i)))) TO '$out/weighted.parquet' (FORMAT PARQUET);
+SELECT IF(scale_est=0 AND adjusted_r_squared IS NULL AND deviance_explained IS NULL,
+ 'Weighted constant OK',error('weighted constant')) FROM ml_stat_fit_weighted_gam_gaussian(range(6),repeat([3],6),[1,2,3,1,2,3],4);
 COPY (FROM report) TO '$out/model.parquet' (FORMAT PARQUET);"
 replay() {
  cli -cmd 'SET autoinstall_known_extensions=false; SET autoload_known_extensions=false; LOAD parquet;' \
@@ -39,6 +43,13 @@ replay() {
 # R 4.3.3, mgcv 1.9-1, gam(y ~ s(x,bs='tp',k=10), method='GCV.Cp',
 # control=gam.control(mgcv.tol=1e-12)), predict on the seven points below.
 replay -c "CREATE TEMP TABLE saved AS FROM '$out/model.parquet';
+CREATE TEMP TABLE weighted_fit AS FROM '$out/weighted.parquet';
+SELECT IF(abs(edf-6.507609261607867)<1e-5 AND abs(gcv-0.08027938869463032)<1e-8
+ AND abs(scale_est-0.07211646848548355)<1e-8 AND abs(deviance_explained-0.9285608254413898)<1e-7
+ AND abs(adjusted_r_squared-0.9217180814363025)<1e-7,'Weighted summary OK',error('weighted summary')) FROM weighted_fit;
+SELECT IF(count(*)=3 AND countif(abs(fit-expected)<1e-6)=3,'Weighted replay OK',error('weighted replay'))
+ FROM ml_stat_score_gam_gaussian((SELECT model FROM weighted_fit),[-0.2,0.43,1.3])
+ FULL JOIN (VALUES (1,-0.75491226250366),(2,0.126443090756305),(3,2.62801826404173)) ref(row_id,expected) USING(row_id);
 SELECT IF(n=64 AND k=10 AND abs(edf-6.51298813997776)<1e-5 AND abs(gcv-0.0438491970929006)<1e-8,
  'GAM diagnostics OK',error('gam diagnostics')) FROM saved;
 CREATE TEMP TABLE predictions AS FROM ml_stat_score_gam_gaussian((SELECT model FROM saved),[-0.2,0,0.15,0.43,0.75,1,1.3]);
