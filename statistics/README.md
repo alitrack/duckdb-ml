@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 21 macros. The complete set has 54 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 22 macros. The complete set has 55 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -125,11 +125,13 @@ Use `ml_stat_formula` only for display. Supply numeric exponents directly and sa
 After loading the current native build, core.sql and fit.sql, run
 
 ```sql
-CREATE TEMP TABLE smooth AS FROM ml_stat_fit_gam_gaussian(
+CREATE TEMP TABLE smooth AS FROM ml_stat_summary_gam_gaussian(
  [0,1,2,3,4,5,6,7], [0.1,1,1.3,1,0.2,-0.6,-1,-0.8], 5);
-SELECT n,k,edf,gcv FROM smooth;
+SELECT n,k,edf,smooth_edf,residual_df,gcv,scale_est,adjusted_r_squared,deviance_explained FROM smooth;
 FROM ml_stat_score_gam_gaussian((SELECT model FROM smooth), [0,2.5,7]);
 ```
+
+`ml_stat_summary_gam_gaussian` calls `ml_stat_fit_gam_gaussian` once and keeps the same model. The original fit interface still returns `n`, `k`, `edf`, `gcv` and `model`. The summary adds the smooth EDF (`edf - 1`), residual degrees of freedom (`n - edf`) and residual variance (`scale_est = gcv * (n - edf) / n`). Adjusted R² compares the residual variance with the sample variance of the response. Deviance explained is `1 - RSS / TSS` as a fraction. Both ratios are NULL for a constant response. These diagnostics describe the training sample. They do not test the significance of the smooth.
 
 This fits an intercept and one unweighted `s(x, bs='tp', k=...)` with Gaussian errors, identity link and second-derivative penalty. Pass aligned finite `x` and `y` lists. The native equivalent is `ml_gam_gaussian` with one JSON string containing `x`, `y` and optional `k` (default 10). Only these fields are supported. Select 3 to 64 basis functions, at most the number of distinct inputs and strictly below the row count. The dense eigensolver supports up to 512 distinct inputs and 20,000 rows. Larger or numerically deficient designs raise errors.
 

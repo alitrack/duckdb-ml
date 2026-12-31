@@ -8,7 +8,15 @@ out=$(mktemp -d artifacts/gam.XXXXXXXX)
 cli() { "${DUCKDB_BIN:-duckdb}" -bail -init /dev/null -list -noheader "$@"; }
 cli -unsigned -cmd "LOAD '$ML_EXTENSION'" -cmd '.read core.sql' -cmd '.read fit.sql' -c "
 CREATE TEMP TABLE inputs AS SELECT list(x ORDER BY i) AS xs,list(sin(7*x)+0.22*cos(i*2.1)+0.15*sin(i*0.7) ORDER BY i) AS ys FROM (SELECT i,i/64.0 AS x FROM range(1,65) t(i));
-COPY (FROM ml_stat_fit_gam_gaussian((SELECT xs FROM inputs),(SELECT ys FROM inputs))) TO '$out/model.parquet' (FORMAT PARQUET);"
+CREATE TEMP TABLE report AS FROM ml_stat_summary_gam_gaussian((SELECT xs FROM inputs),(SELECT ys FROM inputs));
+SELECT IF(abs(adjusted_r_squared-0.9222844491811637)<1e-7 AND abs(deviance_explained-0.9290851620376095)<1e-7
+ AND abs(scale_est-0.03938686427081296)<1e-8 AND abs(residual_df-57.48701186002224)<1e-5
+ AND abs(smooth_edf-5.512988139977763)<1e-5,'GAM summary OK',error('gam summary')) FROM report;
+SELECT IF(adjusted_r_squared IS NULL AND deviance_explained IS NULL AND scale_est=0 AND residual_df=4,
+ 'GAM constant OK',error('constant response')) FROM ml_stat_summary_gam_gaussian(range(6),repeat([3],6),4);
+SELECT IF(abs(adjusted_r_squared-1)<1e-12 AND abs(deviance_explained-1)<1e-12 AND scale_est<1e-20,
+ 'GAM affine OK',error('affine response')) FROM ml_stat_summary_gam_gaussian(range(6),range(6),4);
+COPY (FROM report) TO '$out/model.parquet' (FORMAT PARQUET);"
 replay() {
  cli -cmd 'SET autoinstall_known_extensions=false; SET autoload_known_extensions=false; LOAD parquet;' \
      -cmd '.read core.sql' "$@"
