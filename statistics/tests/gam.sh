@@ -7,6 +7,18 @@ mkdir -p artifacts
 out=$(mktemp -d artifacts/gam.XXXXXXXX)
 cli() { "${DUCKDB_BIN:-duckdb}" -bail -init /dev/null -list -noheader "$@"; }
 cli -unsigned -cmd "LOAD '$ML_EXTENSION'" -cmd '.read core.sql' -cmd '.read fit.sql' -c "
+CREATE TEMP TABLE joint_inputs AS WITH obs AS (SELECT i,x,ceil(v*16)/16 AS z,sin(1.3*i) AS a FROM (SELECT i,i/96.0 AS x,(i*37%97)/97.0 AS v FROM range(1,97) t(i)))
+SELECT list([x,z,a] ORDER BY i) AS zs,list(1+(i%5)*0.4 ORDER BY i) AS ws,
+ list(sin(7*x)+0.6*cos(5*z)+0.14*sin(i*2.1)+0.1*cos(0.61*i)+0.4*a*a ORDER BY i) AS ys FROM obs;
+CREATE TEMP TABLE joint AS FROM ml_stat_fit_additive_gam_gaussian((SELECT zs FROM joint_inputs),(SELECT ys FROM joint_inputs),['x','z','a'],[8,6,5],(SELECT ws FROM joint_inputs));
+SELECT IF(abs(edf-13.5500721057818)<1e-5 AND abs(gcv-0.03467459814716167)<1e-8
+ AND len(smooth_edf)=3 AND abs(smooth_edf[1]-5.96866305026)<1e-5 AND abs(smooth_edf[2]-3.952306645)<1e-5
+ AND abs(smooth_edf[3]-2.6291024105)<1e-5,'Joint fit OK',error('joint fit')) FROM joint;
+CREATE TEMP TABLE joint_linear AS FROM ml_stat_fit_additive_gam_gaussian(
+ (SELECT zs FROM joint_inputs),(SELECT list_transform(ys,lambda y,i:y+0.4*(zs[i][3]-zs[i][3]*zs[i][3])) FROM joint_inputs),
+ ['x','z','a'],[8,6],(SELECT ws FROM joint_inputs));
+SELECT IF(abs(model.coefficients[1]-0.4025343474)<1e-6 AND abs(edf-11.911660958)<1e-5,'Joint linear OK',error('joint linear')) FROM joint_linear;
+COPY joint TO '$out/joint.parquet' (FORMAT PARQUET);
 CREATE TEMP TABLE inputs AS SELECT list(x ORDER BY i) AS xs,list(sin(7*x)+0.22*cos(i*2.1)+0.15*sin(i*0.7) ORDER BY i) AS ys FROM (SELECT i,i/64.0 AS x FROM range(1,65) t(i));
 CREATE TEMP TABLE report AS FROM ml_stat_summary_gam_gaussian((SELECT xs FROM inputs),(SELECT ys FROM inputs));
 SELECT IF(abs(adjusted_r_squared-0.9222844491811637)<1e-7 AND abs(deviance_explained-0.9290851620376095)<1e-7
@@ -65,7 +77,10 @@ replay() {
 }
 # R 4.3.3, mgcv 1.9-1, gam(y ~ s(x,bs='tp',k=10), method='GCV.Cp',
 # control=gam.control(mgcv.tol=1e-12)), predict on the seven points below.
-replay -c "CREATE TEMP TABLE saved AS FROM '$out/model.parquet';
+replay -c "CREATE TEMP TABLE joint AS FROM '$out/joint.parquet';
+SELECT IF(count(*)=3 AND countif(abs(fit-expected)<1e-6)=3,'Joint replay OK',error('joint replay'))
+FROM ml_stat_score_additive_gam_gaussian((SELECT model FROM joint),[[-0.1,0.6,0],[0.4,1.2,1],[1.2,-0.2,-1]],['x','z','a']) FULL JOIN (VALUES (1,-1.09756557925),(2,1.39332907414),(3,3.82546494282)) ref(row_id,expected) USING(row_id);
+CREATE TEMP TABLE saved AS FROM '$out/model.parquet';
 -- mgcv::gam(y ~ a + b + s(x,k=10), weights=w), same GCV controls as above.
 CREATE TEMP TABLE adj AS FROM '$out/adjusted.parquet';
 SELECT IF(abs(parametric_intercept+0.06915595473265819)<1e-7 AND abs(model.coefficients[1]-1.204539239460531)<1e-7
@@ -104,3 +119,5 @@ reject 'gam: expected finite' "FROM ml_stat_score_gam_gaussian((SELECT model FRO
 reject 'column order' "FROM ml_stat_score_adjusted_gam_gaussian((SELECT model FROM '$out/adjusted.parquet'),[1],[[1,2]],['b','a']);"
 reject 'invalid covariate rows' "FROM ml_stat_score_adjusted_gam_gaussian((SELECT model FROM '$out/adjusted.parquet'),[1],[[1]],['a','b']);"
 reject 'invalid covariate rows' "FROM ml_stat_score_adjusted_gam_gaussian((SELECT model FROM '$out/adjusted.parquet'),[1],[[NULL,1]],['a','b']);"
+reject 'column order' "FROM ml_stat_score_additive_gam_gaussian((SELECT model FROM '$out/joint.parquet'),[[1,2,3]],['z','x','a']);"
+reject 'invalid additive rows' "FROM ml_stat_score_additive_gam_gaussian((SELECT model FROM '$out/joint.parquet'),[[1,NULL,3]],['x','z','a']);"

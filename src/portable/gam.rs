@@ -1,4 +1,4 @@
-//! Gaussian GAM with one order-two thin plate smooth.
+//! Gaussian GAM with order-two thin plate smooths.
 use super::Res;
 use nalgebra::{DMatrix as Mat, DVector as VecD, SymmetricEigen};
 use serde::Deserialize;
@@ -87,6 +87,74 @@ fn choose(d: &VecD<f64>, z: &VecD<f64>, rss: f64, n: f64, fixed: usize) -> (VecD
     best
 }
 
+struct Basis {
+    origin: f64,
+    span: f64,
+    knots: Vec<f64>,
+    idx: Vec<usize>,
+    w: Mat<f64>,
+    basis: Mat<f64>,
+}
+fn thin_plate(x: &[f64], k: usize) -> Res<Basis> {
+    let mut knots = x.to_vec();
+    knots.sort_by(f64::total_cmp);
+    knots.dedup();
+    let m = knots.len();
+    if m < k || m > 512 {
+        return Err("gam: require k through 512 distinct x values".into());
+    }
+    let origin = knots[0];
+    let span = knots[m - 1] - origin;
+    if !span.is_finite() {
+        return Err("gam: range overflow".into());
+    }
+    let idx: Vec<_> = x.iter().map(|v| knots.partition_point(|w| w < v)).collect();
+    for v in &mut knots {
+        *v = (*v - origin) / span;
+    }
+    if knots.windows(2).any(|p| p[0] >= p[1]) {
+        return Err("gam: unresolved input spacing".into());
+    }
+    let kernel = Mat::from_fn(m, m, |i, j| (knots[i] - knots[j]).abs().powi(3));
+    // Keep the k largest absolute eigenvalues, then enforce zero mass and first moment.
+    let eig = SymmetricEigen::try_new(kernel.clone(), f64::EPSILON, 100000)
+        .ok_or("gam: eigensolver failed")?;
+    let mut order: Vec<_> = (0..m).collect();
+    order.sort_by(|&i, &j| {
+        eig.eigenvalues[j]
+            .abs()
+            .total_cmp(&eig.eigenvalues[i].abs())
+    });
+    let u = eig.eigenvectors.select_columns(&order[..k]);
+    let c = u.transpose() * Mat::from_fn(m, 2, |i, j| if j == 0 { 1. } else { knots[i] });
+    let inv = (c.transpose() * &c)
+        .try_inverse()
+        .ok_or("gam: singular constraints")?;
+    let projector = Mat::identity(k, k) - &c * inv * c.transpose();
+    let r = u * projector;
+    let pen = SymmetricEigen::try_new(r.transpose() * &kernel * &r, f64::EPSILON, 100000)
+        .ok_or("gam: penalty decomposition failed")?;
+    let keep: Vec<_> = (0..k)
+        .filter(|&j| pen.eigenvalues[j] > pen.eigenvalues.max() * 1e-12)
+        .collect();
+    if keep.len() != k - 2 {
+        return Err("gam: deficient penalty rank".into());
+    }
+    let mut w = r * pen.eigenvectors.select_columns(&keep);
+    for (j, &col) in keep.iter().enumerate() {
+        w.column_mut(j).scale_mut(1. / pen.eigenvalues[col].sqrt());
+    }
+    let basis = kernel * &w;
+    Ok(Basis {
+        origin,
+        span,
+        knots,
+        idx,
+        w,
+        basis,
+    })
+}
+mod multi;
 pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
     let Input {
         x,
@@ -97,7 +165,15 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
         covariates,
         names,
         evaluate,
-    } = serde_json::from_str(s)?;
+    } = match serde_json::from_str(s) {
+        Ok(input) => input,
+        Err(err) => {
+            if let Ok(input) = serde_json::from_str::<multi::Request>(s) {
+                return multi::fit(input);
+            }
+            return Err(err.into());
+        }
+    };
     let n = x.len();
     let k = k.unwrap_or(10);
     if n != y.len()
@@ -155,55 +231,14 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
         return Err("gam: require one finite positive weight per row and finite weight sum".into());
     }
     let root = prior.map(f64::sqrt);
-    let mut knots = x.clone();
-    knots.sort_by(f64::total_cmp);
-    knots.dedup();
-    let m = knots.len();
-    if m < k || m > 512 {
-        return Err("gam: require k through 512 distinct x values".into());
-    }
-    let origin = knots[0];
-    let span = knots[m - 1] - origin;
-    if !span.is_finite() {
-        return Err("gam: range overflow".into());
-    }
-    let idx: Vec<_> = x.iter().map(|v| knots.partition_point(|w| w < v)).collect();
-    for v in &mut knots {
-        *v = (*v - origin) / span;
-    }
-    if knots.windows(2).any(|p| p[0] >= p[1]) {
-        return Err("gam: unresolved input spacing".into());
-    }
-    let kernel = Mat::from_fn(m, m, |i, j| (knots[i] - knots[j]).abs().powi(3));
-    // Keep the k largest absolute eigenvalues, then enforce zero mass and first moment.
-    let eig = SymmetricEigen::try_new(kernel.clone(), f64::EPSILON, 100000)
-        .ok_or("gam: eigensolver failed")?;
-    let mut order: Vec<_> = (0..m).collect();
-    order.sort_by(|&i, &j| {
-        eig.eigenvalues[j]
-            .abs()
-            .total_cmp(&eig.eigenvalues[i].abs())
-    });
-    let u = eig.eigenvectors.select_columns(&order[..k]);
-    let c = u.transpose() * Mat::from_fn(m, 2, |i, j| if j == 0 { 1. } else { knots[i] });
-    let inv = (c.transpose() * &c)
-        .try_inverse()
-        .ok_or("gam: singular constraints")?;
-    let projector = Mat::identity(k, k) - &c * inv * c.transpose();
-    let r = u * projector;
-    let pen = SymmetricEigen::try_new(r.transpose() * &kernel * &r, f64::EPSILON, 100000)
-        .ok_or("gam: penalty decomposition failed")?;
-    let keep: Vec<_> = (0..k)
-        .filter(|&j| pen.eigenvalues[j] > pen.eigenvalues.max() * 1e-12)
-        .collect();
-    if keep.len() != k - 2 {
-        return Err("gam: deficient penalty rank".into());
-    }
-    let mut w = r * pen.eigenvectors.select_columns(&keep);
-    for (j, &col) in keep.iter().enumerate() {
-        w.column_mut(j).scale_mut(1. / pen.eigenvalues[col].sqrt());
-    }
-    let basis = kernel * &w;
+    let Basis {
+        origin,
+        span,
+        knots,
+        idx,
+        w,
+        basis,
+    } = thin_plate(&x, k)?;
     let mut b = Mat::from_fn(n, k - 2, |i, j| basis[(idx[i], j)]);
     // Remove the unpenalized intercept and linear trend before SVD.
     let x = VecD::from_fn(n, |i, _| knots[idx[i]]);

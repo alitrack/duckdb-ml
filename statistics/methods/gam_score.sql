@@ -39,3 +39,27 @@ checked AS MATERIALIZED (
 )
 SELECT row_id,IF(isfinite(prediction),prediction,error('gam: adjusted prediction overflow')) AS fit
 FROM predictions ORDER BY row_id;
+
+CREATE OR REPLACE TEMP MACRO ml_stat_score_additive_gam_gaussian(model0,rows0,names0) AS TABLE
+WITH args AS MATERIALIZED (SELECT model0 AS m,rows0::DOUBLE[][] AS zs,names0::VARCHAR[] AS labels),
+checked AS MATERIALIZED (
+ SELECT * FROM args WHERE CASE WHEN m.kind IS DISTINCT FROM 'gaussian-additive-v1'
+ OR m.names IS NULL OR m.names IS DISTINCT FROM labels OR list_unique(labels)<>len(labels)
+ OR len(list_filter(labels,lambda s:trim(s)=''))>0 OR m.intercept IS NULL OR NOT isfinite(m.intercept)
+ OR m.terms IS NULL OR len(m.terms) NOT BETWEEN 2 AND 6 OR list_count(m.terms)<>len(m.terms)
+ OR m.coefficients IS NULL OR len(m.coefficients)>32 OR len(m.coefficients)+len(m.terms)<>len(labels)
+ OR len(list_filter(m.coefficients,lambda v:v IS NULL OR NOT isfinite(v)))>0
+ THEN error('gam: invalid additive model or column order')
+ WHEN zs IS NULL OR len(zs)=0 OR len(list_filter(zs,lambda z:z IS NULL OR len(z)<>len(labels)
+ OR len(list_filter(z,lambda v:v IS NULL OR NOT isfinite(v)))>0))>0
+ THEN error('gam: invalid additive rows') ELSE true END
+), parts AS MATERIALIZED (
+ SELECT unnest(m.terms) AS term,generate_subscripts(m.terms,1) AS j,zs FROM checked
+), curves AS MATERIALIZED (
+ SELECT j,term,list_transform(zs,lambda z:z[j]) AS xs FROM parts
+), sums AS (
+ SELECT s.row_id,sum(s.fit ORDER BY c.j) AS total FROM curves c,LATERAL ml_stat_score_gam_gaussian(c.term,c.xs) s GROUP BY s.row_id
+), predictions AS MATERIALIZED (
+ SELECT row_id,total+m.intercept+list_inner_product(zs[row_id][len(m.terms)+1:],m.coefficients) AS prediction FROM sums,checked
+)
+SELECT row_id,IF(isfinite(prediction),prediction,error('gam: additive prediction overflow')) AS fit FROM predictions ORDER BY row_id;

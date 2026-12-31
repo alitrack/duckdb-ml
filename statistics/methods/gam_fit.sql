@@ -80,3 +80,12 @@ SELECT (r->>'n')::BIGINT AS n,(r->>'k')::INT AS k,(r->>'edf')::DOUBLE AS edf,
  (r->>'smooth_ref_df')::DOUBLE AS smooth_ref_df,(r->>'smooth_f_low')::DOUBLE AS smooth_f_low,
  (r->>'smooth_f_high')::DOUBLE AS smooth_f_high,
  coalesce((r->>'smooth_p')::DOUBLE,error('gam: adjusted smooth test requires a current build')) AS smooth_p FROM fitted;
+
+CREATE OR REPLACE TEMP MACRO ml_stat_fit_additive_gam_gaussian(rows0,y0,names0,dims0,weights0 := NULL) AS TABLE
+WITH fitted AS MATERIALIZED (
+ SELECT ml_gam_gaussian(json_object('rows',rows0,'names',names0,'smooths',dims0,'y',y0,'weights',weights0)::VARCHAR)::JSON AS r
+)
+SELECT (r->>'n')::BIGINT AS n,(r->>'edf')::DOUBLE AS edf,(r->>'gcv')::DOUBLE AS gcv,
+ (r->'smooth_edf')::DOUBLE[] AS smooth_edf,(r->'model')::STRUCT(kind VARCHAR,names VARCHAR[],intercept DOUBLE,
+ terms STRUCT(kind VARCHAR,origin DOUBLE,span DOUBLE,knots DOUBLE[],weights DOUBLE[],intercept DOUBLE,linear DOUBLE)[],
+ coefficients DOUBLE[]) AS model FROM fitted;

@@ -7,7 +7,7 @@ Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use C
 FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
 ```
 
-The example uses DuckDB regression aggregates. The 52 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+The example uses DuckDB regression aggregates. The 53 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
 
 ```sql
 LOAD '/absolute/path/to/ml.duckdb_extension';
@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 26 macros. The complete set has 60 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 27 macros. The complete set has 62 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -201,3 +201,20 @@ The report preserves the fitted model and diagnostics. `parameters` starts with 
 The adjusted report also tests whether the entire centered smooth, including its linear trend, is zero after accounting for the ordinary terms. Use `smooth_p` for the approximate joint test and `smooth_ref_df` for the reference degrees of freedom. For fractional rank, the signs of eigenvectors can change the F statistic displayed by `summary.gam`. `smooth_f_low` and `smooth_f_high` are the two ordered values, not confidence limits. The test averages their tail probabilities. At integer rank the two values coincide. Very small probabilities may round to zero or differ in relative terms across numerical integrations.
 
 Check the fitted EDF and GCV before comparing tests between implementations. With weak signals and irregular spacing, different local GCV minima can change even the significance decision. In a synthetic weighted example with `x = (i/64)^2` and `k = 14`, the default R fit gave p about 0.268. Searching a wider smoothing grid in R lowered GCV from 0.02423 to 0.01888 and gave p about 0.00078, consistent with this fit. This test conditions on the selected smoothing parameter.
+
+### Several Gaussian smooths in one fit
+
+Use `ml_stat_fit_additive_gam_gaussian(rows0, y0, names0, dims0, weights0 := NULL)` for an additive model with separate univariate thin plate smooths. In this example `[8,6]` assigns basis dimensions to `x` and `z`. The remaining column `a` is linear. The weights argument is optional and positional (SQL parameter `weights0`).
+
+```sql
+CREATE TEMP TABLE joint_inputs AS WITH obs AS (SELECT i,x,ceil(v*16)/16 AS z,sin(1.3*i) AS a FROM (SELECT i,i/96.0 AS x,(i*37%97)/97.0 AS v FROM range(1,97) t(i)))
+SELECT list([x,z,a] ORDER BY i) AS zs,list(1+(i%5)*0.4 ORDER BY i) AS ws,
+ list(sin(7*x)+0.6*cos(5*z)+0.14*sin(i*2.1)+0.1*cos(0.61*i)+1*0.4*a ORDER BY i) AS ys FROM obs;
+CREATE TEMP TABLE joint AS FROM ml_stat_fit_additive_gam_gaussian((SELECT zs FROM joint_inputs),(SELECT ys FROM joint_inputs),['x','z','a'],[8,6],(SELECT ws FROM joint_inputs));
+SELECT edf, gcv, smooth_edf, model.intercept, model.coefficients FROM joint;
+FROM ml_stat_score_additive_gam_gaussian((SELECT model FROM joint),[[-0.1,0.6,0],[0.4,1.2,1],[1.2,-0.2,-1]],['x','z','a']);
+```
+
+Each row contains the smooth inputs first, followed by up to 32 ordinary numeric variables. Use the same unique column names in the same order for scoring. Supply finite data, positive finite prior weights, 2 to 6 smooths, and at most 20,000 observations. Each dimension is at least 3 and cannot exceed the number of distinct values (at most 512 per smooth). The intercept, ordinary columns and `sum(k - 1)` smooth columns together must number at most 64 and fewer than the observations. Rank deficient or poorly conditioned designs are rejected.
+
+The native `ml_gam_gaussian` request uses `rows`, `y`, `names`, `smooths` (the dimensions), and optional `weights`. Each smooth has zero arithmetic mean over training rows. The model stores a shared intercept, these ordered smooths and the trailing linear coefficients. `smooth_edf` follows smooth input order and includes each linear trend. GCV is optimized jointly by cycling over separate penalties with a grid and local refinement. Different minima can produce different fits from other optimizers. This interface returns point predictions only. It does not test individual terms or fit tensor interactions. Save `joint` as Parquet and load `core.sql` in a fresh process to score its `gaussian-additive-v1` model without the extension.
