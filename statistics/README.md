@@ -7,7 +7,7 @@ Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use C
 FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
 ```
 
-The example uses DuckDB regression aggregates. The 42 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+The example uses DuckDB regression aggregates. The 46 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
 
 ```sql
 LOAD '/absolute/path/to/ml.duckdb_extension';
@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 20 macros. The complete set has 47 entry points and 15 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 20 macros. The complete set has 49 entry points and 17 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -87,3 +87,14 @@ FROM ml_stat_rcs_basis('x', (SELECT knots FROM spec), [0,2,4,8]);
 Use only the training rows selected for fitting. The macro ignores NULLs and requires finite values, integer `df` from 2 through the distinct value count minus one, and strictly increasing knots. For `df=1` use an ordinary linear term. The endpoints are the sample extremes and the interior knots are type 7 quantiles at `j/df` for `j` from 1 through `df-1`. Repeated knots raise an error.
 
 Use the same variable name and saved knots to construct training and scoring features. [The OLS example](tests/ns.sh) saves the knots, dictionary and fitted model together. With an intercept and full rank, the basis spans the same space as `splines::ns(x, df)` with default boundaries. Its columns and coefficients differ. Refit with this basis before scoring. The OLS report's last-column test does not test the whole spline.
+
+## Cubic B-splines
+
+```sql
+CREATE TEMP TABLE breaks AS FROM ml_stat_bs_knots([1,2,3,4,5,6,7], 5);
+FROM ml_stat_bs_basis('x', (SELECT knots FROM breaks), [0,2,4,8]);
+```
+
+For regression with a separate intercept, `ml_stat_bs_knots(training_values, df)` uses the two sample extremes and `df-3` interior type 7 quantiles at `j/(df-2)`. Choose complete training rows first. NULL inputs are ignored for knot selection. Use integer df from 3 (default) through the distinct finite value count minus one. Tied breaks raise an error.
+
+`ml_stat_bs_basis` accepts a strictly increasing list including both boundaries once. It pads each boundary to multiplicity four and drops the first basis column, matching cubic `splines::bs` with `intercept=FALSE`. Missing inputs retain an all-NULL row. The outer polynomial pieces continue beyond the boundaries, where predictions can be unstable. Prefer scoring within the training range. Save the exact breaks and variable name with the model and dictionary, as in [the OLS regression test](tests/bs.sh). The last-column test in the fit report covers one coefficient only.

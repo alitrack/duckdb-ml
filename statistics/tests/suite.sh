@@ -12,10 +12,10 @@ cli() { "$DUCKDB_BIN" -bail -init /dev/null -list "$@"; }
 check="FROM duckdb_functions() WHERE database_name='temp' AND starts_with(function_name,'ml_stat_')"
 cli -cmd "SET autoinstall_known_extensions=false; SET autoload_known_extensions=false; LOAD parquet; LOAD json" -cmd '.read core.sql' \
  -cmd '.read tests/formula.sql' \
- -c "SELECT IF(count(*)=42 AND NOT EXISTS (FROM duckdb_extensions() WHERE extension_name='ml' AND loaded),'Core OK',error('core')) $check"
+ -c "SELECT IF(count(*)=46 AND NOT EXISTS (FROM duckdb_extensions() WHERE extension_name='ml' AND loaded),'Core OK',error('core')) $check"
 cli -unsigned -cmd "LOAD '$ML_EXTENSION'" -cmd '.read core.sql' -cmd '.read fit.sql' \
  -cmd '.read tests/concordance.sql' -cmd '.read tests/cox_ph.sql' \
- -c "SELECT IF(count(*)=62,'Suite OK',error('suite')) $check; COPY ph TO '$out/ph.parquet' (FORMAT PARQUET); COPY diag TO '$out/diag.parquet' (FORMAT PARQUET)"
+ -c "SELECT IF(count(*)=66,'Suite OK',error('suite')) $check; COPY ph TO '$out/ph.parquet' (FORMAT PARQUET); COPY diag TO '$out/diag.parquet' (FORMAT PARQUET)"
 cli -cmd "SET autoinstall_known_extensions=false; SET autoload_known_extensions=false; LOAD parquet; LOAD json" -cmd '.read core.sql' \
  -c "CREATE TEMP TABLE ph AS FROM '$out/ph.parquet'; CREATE TEMP TABLE d AS FROM ml_stat_cox_ph_long((SELECT tests FROM ph),(SELECT residuals FROM ph)); SELECT IF(count(*)=40 AND NOT EXISTS (FROM duckdb_extensions() WHERE extension_name='ml' AND loaded) AND NOT EXISTS (FROM d EXCEPT ALL FROM '$out/diag.parquet'),'PH replay OK',error('PH replay')) FROM d"
 for f in tests/*.sh; do
