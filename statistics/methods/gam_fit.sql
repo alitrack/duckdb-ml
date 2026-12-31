@@ -89,3 +89,16 @@ SELECT (r->>'n')::BIGINT AS n,(r->>'edf')::DOUBLE AS edf,(r->>'gcv')::DOUBLE AS 
  (r->'smooth_edf')::DOUBLE[] AS smooth_edf,(r->'model')::STRUCT(kind VARCHAR,names VARCHAR[],intercept DOUBLE,
  terms STRUCT(kind VARCHAR,origin DOUBLE,span DOUBLE,knots DOUBLE[],weights DOUBLE[],intercept DOUBLE,linear DOUBLE)[],
  coefficients DOUBLE[]) AS model FROM fitted;
+
+CREATE OR REPLACE TEMP MACRO ml_stat_infer_additive_gam_gaussian(rows0,y0,names0,dims0,newrows0,newnames0,weights0 := NULL) AS TABLE
+WITH fitted AS MATERIALIZED (
+ SELECT ml_gam_gaussian(json_object('rows',rows0,'names',names0,'smooths',dims0,'y',y0,'weights',weights0,
+ 'evaluate',json_object('rows',newrows0,'names',newnames0))::VARCHAR)::JSON AS r
+)
+SELECT (r->>'n')::BIGINT AS n,(r->>'edf')::DOUBLE AS edf,(r->>'gcv')::DOUBLE AS gcv,
+ (r->'smooth_edf')::DOUBLE[] AS smooth_edf,(r->'model')::STRUCT(kind VARCHAR,names VARCHAR[],intercept DOUBLE,
+ terms STRUCT(kind VARCHAR,origin DOUBLE,span DOUBLE,knots DOUBLE[],weights DOUBLE[],intercept DOUBLE,linear DOUBLE)[],
+ coefficients DOUBLE[]) AS model,
+ (r->>'scale_est')::DOUBLE AS scale_est,(r->>'residual_df')::DOUBLE AS residual_df,
+ (r->'tests')::STRUCT(term VARCHAR,edf DOUBLE,ref_df DOUBLE,f_low DOUBLE,f_high DOUBLE,p DOUBLE)[] AS tests,
+ (r->'points')::STRUCT(estimate DOUBLE,se DOUBLE,lower DOUBLE,upper DOUBLE)[] AS points FROM fitted;

@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 27 macros. The complete set has 62 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 28 macros. The complete set has 63 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -217,4 +217,22 @@ FROM ml_stat_score_additive_gam_gaussian((SELECT model FROM joint),[[-0.1,0.6,0]
 
 Each row contains the smooth inputs first, followed by up to 32 ordinary numeric variables. Use the same unique column names in the same order for scoring. Supply finite data, positive finite prior weights, 2 to 6 smooths, and at most 20,000 observations. Each dimension is at least 3 and cannot exceed the number of distinct values (at most 512 per smooth). The intercept, ordinary columns and `sum(k - 1)` smooth columns together must number at most 64 and fewer than the observations. Rank deficient or poorly conditioned designs are rejected.
 
-The native `ml_gam_gaussian` request uses `rows`, `y`, `names`, `smooths` (the dimensions), and optional `weights`. Each smooth has zero arithmetic mean over training rows. The model stores a shared intercept, these ordered smooths and the trailing linear coefficients. `smooth_edf` follows smooth input order and includes each linear trend. GCV is optimized jointly by cycling over separate penalties with a grid and local refinement. Different minima can produce different fits from other optimizers. This interface returns point predictions only. It does not test individual terms or fit tensor interactions. Save `joint` as Parquet and load `core.sql` in a fresh process to score its `gaussian-additive-v1` model without the extension.
+The native `ml_gam_gaussian` request uses `rows`, `y`, `names`, `smooths` (the dimensions), and optional `weights`. Each smooth has zero arithmetic mean over training rows. The model stores a shared intercept, these ordered smooths and the trailing linear coefficients. `smooth_edf` follows smooth input order and includes each linear trend. GCV is optimized jointly by cycling over separate penalties with a grid and local refinement. Different minima can produce different fits from other optimizers. The fit and score interfaces support additive effects without tensor interactions. Save `joint` as Parquet and load `core.sql` in a fresh process to score its `gaussian-additive-v1` model without the extension.
+
+### Inference for multiple smooths
+
+Use the `joint_inputs` table above. The inference call fits once and returns the same model format plus `residual_df`, `scale_est`, `tests` and `points`.
+
+```sql
+CREATE TEMP TABLE joint_ci AS FROM ml_stat_infer_additive_gam_gaussian(
+ (SELECT zs FROM joint_inputs), (SELECT ys FROM joint_inputs), ['x','z','a'], [8,6],
+ [[-0.1,0.6,0],[0.4,1.2,1],[1.2,-0.2,-1]], ['x','z','a'], (SELECT ws FROM joint_inputs));
+SELECT unnest(tests,recursive := true) FROM joint_ci;
+SELECT generate_subscripts(points,1) AS row_id, unnest(points,recursive := true) FROM joint_ci;
+```
+
+Pass 1 to 4096 finite evaluation rows and the exact training column names in order. Native requests add `evaluate` with `rows` and `names`. Inference requires positive residual variation in the full basis.
+
+`tests` follows the smooth input order. Each row tests the entire centered term, including its linear trend, conditional on all other terms. `edf` describes the fitted term. `ref_df` is the test reference rank. For fractional rank, `f_low` and `f_high` are the two possible F statistics under eigenvector sign changes. Use `p`, the average of the two tail probabilities. These are approximate tests conditional on the selected penalties. Very small probabilities can round to zero.
+
+`points` follows evaluation row order. Each `estimate` is a fitted mean. Its `se` includes covariance across smooths and ordinary terms. `lower` and `upper` give pointwise normal 95% limits for the mean, excluding observation noise and smoothing parameter uncertainty. Save the complete report to keep these results. The model alone supports mean replay on new rows. New intervals require a fresh inference call.

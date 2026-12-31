@@ -18,6 +18,23 @@ CREATE TEMP TABLE joint_linear AS FROM ml_stat_fit_additive_gam_gaussian(
  (SELECT zs FROM joint_inputs),(SELECT list_transform(ys,lambda y,i:y+0.4*(zs[i][3]-zs[i][3]*zs[i][3])) FROM joint_inputs),
  ['x','z','a'],[8,6],(SELECT ws FROM joint_inputs));
 SELECT IF(abs(model.coefficients[1]-0.4025343474)<1e-6 AND abs(edf-11.911660958)<1e-5,'Joint linear OK',error('joint linear')) FROM joint_linear;
+-- mgcv 1.9-1, GCV.Cp, including extrapolation and correlated terms.
+CREATE TEMP TABLE joint_ci AS FROM ml_stat_infer_additive_gam_gaussian(
+ (SELECT zs FROM joint_inputs),(SELECT ys FROM joint_inputs),['x','z','a'],[8,6,5],
+ [[-0.1,0.6,0],[0.4,1.2,1],[1.2,-0.2,-1]],['x','z','a'],(SELECT ws FROM joint_inputs));
+SELECT IF(model=(SELECT model FROM joint) AND abs(scale_est-0.029780397052)<1e-8 AND abs(residual_df-(96-edf))<1e-10
+ AND len(tests)=3 AND tests[3].term='a' AND abs(tests[3].ref_df-3.08379149)<1e-5
+ AND abs(tests[3].f_low-32.99337713)<1e-5 AND abs(tests[2].f_high-174.81952308)<1e-5
+ AND len(points)=3 AND abs(points[1].se-0.14551777922)<1e-6 AND abs(points[2].estimate-1.39332907414)<1e-6
+ AND abs(points[3].lower-(3.82546494282-1.95996398454*0.25767881735))<1e-6
+ AND abs(points[3].upper-(3.82546494282+1.95996398454*0.25767881735))<1e-6,
+ 'Joint inference OK',error('joint inference')) FROM joint_ci;
+CREATE TEMP TABLE weak_joint_inputs AS WITH obs AS (SELECT i,x,v AS z,sin(1.3*i) AS a FROM (SELECT i,i/96.0 AS x,(i*37%97)/97.0 AS v FROM range(1,97) t(i)))
+SELECT list([x,z] ORDER BY i) AS zs,list(1+(i%5)*0.4 ORDER BY i) AS ws,
+ list(sin(7*x)+0.025*cos(5*z)+0.14*sin(i*2.1)+0.1*cos(0.61*i) ORDER BY i) AS ys FROM obs;
+CREATE TEMP TABLE weak_joint AS FROM ml_stat_infer_additive_gam_gaussian((SELECT zs FROM weak_joint_inputs),(SELECT ys FROM weak_joint_inputs),['x','z'],[8,6],[[-0.1,0.6],[0.4,1.2],[1.2,-0.2]],['x','z']);
+SELECT IF(tests[2].term='z' AND abs(tests[2].p-0.1780932892)<1e-5 AND abs(points[2].se-0.04503719179)<1e-6,
+ 'Joint weak term OK',error('joint weak term')) FROM weak_joint;
 COPY joint TO '$out/joint.parquet' (FORMAT PARQUET);
 CREATE TEMP TABLE inputs AS SELECT list(x ORDER BY i) AS xs,list(sin(7*x)+0.22*cos(i*2.1)+0.15*sin(i*0.7) ORDER BY i) AS ys FROM (SELECT i,i/64.0 AS x FROM range(1,65) t(i));
 CREATE TEMP TABLE report AS FROM ml_stat_summary_gam_gaussian((SELECT xs FROM inputs),(SELECT ys FROM inputs));

@@ -9,6 +9,13 @@ pub(super) struct Request {
     smooths: Vec<usize>,
     y: Vec<f64>,
     weights: Option<Vec<f64>>,
+    evaluate: Option<Grid>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grid {
+    names: Vec<String>,
+    rows: Vec<Vec<f64>>,
 }
 
 struct System {
@@ -24,6 +31,7 @@ struct Fit {
     edf: f64,
     gcv: f64,
     term_df: Vec<f64>,
+    inverse: Mat<f64>,
 }
 impl System {
     fn solve(&self, penalties: &[f64]) -> Res<Fit> {
@@ -61,6 +69,7 @@ impl System {
             edf,
             gcv,
             term_df,
+            inverse: inv,
         })
     }
     // Conditional grid search followed by local refinement, always comparing
@@ -119,6 +128,7 @@ pub(super) fn fit(req: Request) -> Res<String> {
         smooths,
         y,
         weights,
+        evaluate,
     } = req;
     let n = y.len();
     let q = smooths.len();
@@ -139,6 +149,20 @@ pub(super) fn fit(req: Request) -> Res<String> {
         || y.iter().any(|v| !v.is_finite())
     {
         return Err("gam: invalid joint rows, names or smooth dimensions".into());
+    }
+    if let Some(grid) = &evaluate {
+        if grid.names != names
+            || !(1..=4096).contains(&grid.rows.len())
+            || grid
+                .rows
+                .iter()
+                .any(|r| r.len() != p || r.iter().any(|x| !x.is_finite()))
+        {
+            return Err(
+                "gam: require 1 to 4096 finite joint evaluation rows with matching column order"
+                    .into(),
+            );
+        }
     }
     let cols = 1 + p + smooths.iter().map(|k| k - 2).sum::<usize>();
     if cols > 64 || n <= cols {
@@ -241,7 +265,70 @@ pub(super) fn fit(req: Request) -> Res<String> {
         }
         terms.push(json!({"kind":"gaussian-tp-v1","origin":b.origin,"span":b.span,"knots":b.knots,"weights":radial.as_slice(),"linear":linear,"intercept":offset}));
     }
-    Ok(json!({"n":n,"edf":fit.edf,"gcv":fit.gcv,"smooth_edf":fit.term_df,"model":{"kind":"gaussian-additive-v1","names":names,"intercept":intercept,"terms":terms,"coefficients":beta.rows(q+1,p-q).as_slice()}}).to_string())
+    let mut report = json!({"n":n,"edf":fit.edf,"gcv":fit.gcv,"smooth_edf":fit.term_df,"model":{"kind":"gaussian-additive-v1","names":names,"intercept":intercept,"terms":terms,"coefficients":beta.rows(q+1,p-q).as_slice()}});
+    if let Some(grid) = evaluate {
+        let rdf = n as f64 - fit.edf;
+        let scale = fit.gcv * rdf / n as f64;
+        if !scale.is_finite() || scale <= 0. || sys.rss <= 1e-26 * target.norm_squared() {
+            return Err(
+                "gam: joint inference requires positive full-basis residual variation".into(),
+            );
+        }
+        // F maps unpenalized least-squares coefficients to penalized ones.
+        // Keep cross-block products when computing the diagonal of 2F-F².
+        let f = &fit.inverse * &sys.gram;
+        let reference = 2. * &f - &f * &f;
+        let mut tests = Vec::with_capacity(q);
+        for (j, block) in sys.blocks.iter().enumerate() {
+            let ix: Vec<_> = std::iter::once(j + 1).chain(block.clone()).collect();
+            let rank = ix.iter().map(|&i| reference[(i, i)]).sum::<f64>();
+            if !rank.is_finite() {
+                return Err("gam: unstable smooth rank".into());
+            }
+            let r = design.select_columns(&ix).qr().r();
+            let cov = fit.inverse.select_rows(&ix).select_columns(&ix);
+            let l = cov.cholesky().ok_or("gam: singular smooth covariance")?.l();
+            let (df, lo, hi, prob) = super::adjusted_smooth(
+                &r * l,
+                &r * fit.beta.select_rows(&ix),
+                scale,
+                rank.clamp(1., ix.len() as f64),
+                rdf,
+            )?;
+            tests.push(json!({"term":names[j],"edf":fit.term_df[j],"ref_df":df,"f_low":lo,"f_high":hi,"p":prob}));
+        }
+        // Use unweighted new rows with training centering and scaling. The
+        // full quadratic form includes intercept and between-term covariance.
+        let mut points = Vec::with_capacity(grid.rows.len());
+        for row in grid.rows {
+            let mut v = VecD::zeros(cols);
+            v[0] = 1.;
+            for (j, b) in bases.iter().enumerate() {
+                let z = (row[j] - b.origin) / b.span;
+                v[j + 1] = z;
+                let h = &sys.blocks[j];
+                let basis = b.w.tr_mul(&super::radial_terms(&b.knots, z));
+                v.rows_mut(h.start, h.len()).copy_from(&basis);
+            }
+            for j in q..p {
+                v[j + 1] = row[j];
+            }
+            for j in 1..cols {
+                v[j] -= means[j];
+            }
+            v.component_div_assign(&scales);
+            let variance = scale * v.dot(&(&fit.inverse * &v));
+            if !variance.is_finite() || variance < 0. {
+                return Err("gam: invalid joint variance".into());
+            }
+            points.push(super::bounds(center + v.dot(&fit.beta), variance.sqrt())?);
+        }
+        report["tests"] = tests.into();
+        report["points"] = points.into();
+        report["scale_est"] = scale.into();
+        report["residual_df"] = rdf.into();
+    }
+    Ok(report.to_string())
 }
 
 #[cfg(test)]
@@ -271,6 +358,21 @@ mod multi_tests {
             "{r}"
         );
         assert!((r["gcv"].as_f64().unwrap() - 0.0185282977098934).abs() < 1e-8);
+        let mut request = req.clone();
+        request["evaluate"] = serde_json::json!({"rows":[[-0.1,0.6]],"names":["x","z"]});
+        let report: serde_json::Value = serde_json::from_str(&fit(&request).unwrap()).unwrap();
+        assert_eq!(r["model"], report["model"]);
+        assert!(r.get("tests").is_none());
+        assert!((report["points"][0]["se"].as_f64().unwrap() - 0.1411963489144136).abs() < 1e-6);
+        assert!((report["tests"][1]["ref_df"].as_f64().unwrap() - 4.608467535549551).abs() < 1e-5);
+        for bad in [
+            serde_json::json!({"rows":[[1,2]],"names":["z","x"]}),
+            serde_json::json!({"rows":[[1]],"names":["x","z"]}),
+            serde_json::json!({"rows":[],"names":["x","z"]}),
+        ] {
+            request["evaluate"] = bad;
+            assert!(fit(&request).is_err());
+        }
         req["y"] = serde_json::json!(vec![2.; 96]);
         let constant: serde_json::Value = serde_json::from_str(&fit(&req).unwrap()).unwrap();
         assert!((constant["edf"].as_f64().unwrap() - 3.).abs() < 1e-8);
