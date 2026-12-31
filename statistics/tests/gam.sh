@@ -38,6 +38,15 @@ SELECT IF(scale_est=0 AND adjusted_r_squared IS NULL AND deviance_explained IS N
 CREATE TEMP TABLE cov_inputs AS WITH obs AS (SELECT i,x,x+cos(i*0.8) AS a,(i%3=0)::INT AS b FROM (SELECT i,i/64.0 AS x FROM range(1,65) t(i)))
 SELECT list(x ORDER BY i) xs,list([a,b] ORDER BY i) zs,list(1+(i%5)*0.4 ORDER BY i) ws,
  list(sin(7*x)+0.22*cos(i*2.1)+0.15*sin(i*0.7)+1.2*a-0.65*b ORDER BY i) ys FROM obs;
+CREATE TEMP TABLE adjusted_ci AS
+FROM ml_stat_infer_adjusted_gam_gaussian((SELECT xs FROM cov_inputs),(SELECT ys FROM cov_inputs),(SELECT zs FROM cov_inputs),['a','b'],[-0.2,0.43,1.3],[[0.1,1],[0.73,1],[1.6,1]],['a','b'],10,(SELECT ws FROM cov_inputs));
+SELECT IF(len(parameters)=3 AND parameters[1].term='(Intercept)' AND parameters[2].term='a' AND parameters[3].term='b'
+ AND abs(parameters[1].se-0.0200177319604605)<1e-7 AND abs(parameters[1].p-0.00107122268102854)<1e-8
+ AND abs(parameters[2].t-58.5308434301706)<1e-5 AND abs(parameters[2].p/4.76574475398873e-51-1)<1e-5
+ AND abs(parameters[3].lower+0.379791250257607)<1e-7 AND abs(parameters[3].upper+0.259985110284975)<1e-7
+ AND len(points)=3 AND abs(points[1].se-0.266675110119883)<1e-6 AND abs(points[2].se-0.0416837754593991)<1e-6
+ AND abs(points[3].lower-3.5067554962627)<1e-6 AND abs(points[3].upper-4.77450009830307)<1e-6,
+ 'Adjusted inference OK',error('adjusted inference')) FROM adjusted_ci;
 COPY (FROM ml_stat_fit_adjusted_gam_gaussian((SELECT xs FROM cov_inputs),(SELECT ys FROM cov_inputs),(SELECT zs FROM cov_inputs),['a','b'],10,(SELECT ws FROM cov_inputs))) TO '$out/adjusted.parquet' (FORMAT PARQUET);
 COPY (FROM report) TO '$out/model.parquet' (FORMAT PARQUET);"
 replay() {

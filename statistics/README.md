@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 25 macros. The complete set has 59 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 26 macros. The complete set has 60 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -180,4 +180,19 @@ FROM ml_stat_score_adjusted_gam_gaussian((SELECT model FROM adjusted),
 
 The model fits one thin plate smooth and 1 to 32 unpenalized numeric columns jointly. Pass one covariate row per observation, unique nonblank column names in order, optional `k` (default 10) and optional positive prior weights. The native JSON fields are `covariates` and `names`. For `p` ordinary columns the sample size must exceed `k + p`. Encode categorical predictors before fitting and reuse the same coding at prediction time. Rank-deficient designs raise an error.
 
-`parametric_intercept` uses the smooth centered over training rows, as in `mgcv`. The nested smooth stores the offset used for prediction. Save the complete `model` to Parquet and use the adjusted scoring macro in a session with `core.sql`. Supply the same ordered names and one row of values per prediction. The scorer checks labels and dimensions, but cannot detect values swapped under unchanged labels. This interface provides coefficients, diagnostics and point predictions. Adjusted inference (`at`), interactions generated from formulas and additional smooths are unsupported.
+`parametric_intercept` uses the smooth centered over training rows, as in `mgcv`. The nested smooth stores the offset used for prediction. Save the complete `model` to Parquet and use the adjusted scoring macro in a session with `core.sql`. Supply the same ordered names and one row of values per prediction. The scorer checks labels and dimensions, but cannot detect values swapped under unchanged labels. This interface provides coefficients, diagnostics and point predictions. Use the inference call below for intervals. Formula-generated interactions and additional smooths are unsupported.
+
+### Parameter tests and mean intervals with covariates
+
+```sql
+CREATE TEMP TABLE adjusted_ci AS FROM ml_stat_infer_adjusted_gam_gaussian(
+ [0,1,2,3,4,5,6,7], [0.1,1,1.3,1,0.2,-0.6,-1,-0.8],
+ [[0],[1],[0],[1],[0],[1],[0],[1]], ['group'],
+ [2.5,2.5], [[0],[1]], ['group'], 5, [1,2,1,3,1,2,1,1]);
+SELECT unnest(parameters,recursive := true) FROM adjusted_ci;
+SELECT unnest(points,recursive := true) FROM adjusted_ci;
+```
+
+Pass the training lists and names, then the evaluation grid, evaluation rows and matching ordered names. The final two arguments are optional `k` and prior weights. The native request adds `evaluate` with `x`, `rows` and `names` to the adjusted fit input. Supply 1 to 4096 points. The label `(Intercept)` is reserved. Do not combine `evaluate` with `at`.
+
+The report preserves the fitted model and diagnostics. `parameters` starts with the intercept for the centered smooth, followed by each ordinary coefficient. Two-sided t tests use residual degrees of freedom `n - edf`. Parameter intervals use normal 95% limits as in `confint.default`. `points` contains fitted means, conditional Bayesian standard errors and pointwise normal 95% limits in input order. The calculation holds smoothing fixed and includes covariance between terms. It excludes new observation noise and does not provide simultaneous bands or a joint test of the adjusted smooth. Inference requires positive residual variation in the full basis. Save the report to retain intervals. The portable model alone replays means.

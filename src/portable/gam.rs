@@ -13,6 +13,39 @@ struct Input {
     weights: Option<Vec<f64>>,
     covariates: Option<Vec<Vec<f64>>>,
     names: Option<Vec<String>>,
+    evaluate: Option<Evaluation>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Evaluation {
+    x: Vec<f64>,
+    rows: Vec<Vec<f64>>,
+    names: Vec<String>,
+}
+fn radial_terms(knots: &[f64], u: f64) -> VecD<f64> {
+    VecD::from_iterator(
+        knots.len(),
+        knots.iter().map(|&a| {
+            if u < 0. {
+                a * a * (a - 3. * u)
+            } else if u > 1. {
+                (1. - a).powi(2) * (1. - a + 3. * (u - 1.))
+            } else {
+                (u - a).abs().powi(3)
+            }
+        }),
+    )
+}
+fn bounds(mu: f64, se: f64) -> Res<serde_json::Value> {
+    let crit = 1.959963984540054;
+
+    let lo = mu - crit * se;
+    let hi = mu + crit * se;
+    if !lo.is_finite() || !hi.is_finite() {
+        return Err("gam: interval overflow".into());
+    }
+    Ok(serde_json::json!({"estimate":mu,"se":se,"lower":lo,"upper":hi}))
 }
 
 // Minimize GCV over a log grid and refine the best cell. Compare both limits.
@@ -63,6 +96,7 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
         weights: prior,
         covariates,
         names,
+        evaluate,
     } = serde_json::from_str(s)?;
     let n = x.len();
     let k = k.unwrap_or(10);
@@ -98,6 +132,21 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
     }
     if p > 0 && at.is_some() {
         return Err("gam: adjusted inference is unsupported".into());
+    }
+    if let Some(grid) = &evaluate {
+        if p == 0
+            || names.as_ref() != Some(&grid.names)
+            || grid.names.iter().any(|s| s == "(Intercept)")
+            || !(1..=4096).contains(&grid.x.len())
+            || grid.rows.len() != grid.x.len()
+            || grid.x.iter().any(|v| !v.is_finite())
+            || grid
+                .rows
+                .iter()
+                .any(|r| r.len() != p || r.iter().any(|v| !v.is_finite()))
+        {
+            return Err("gam: require 1 to 4096 aligned evaluation rows with matching column names excluding (Intercept)".into());
+        }
     }
     let weighted = prior.is_some();
     let prior = VecD::from_vec(prior.unwrap_or_else(|| vec![1.; n]));
@@ -236,7 +285,7 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
         target -= &design * &response;
         b -= &design * &projection;
         adjustment = Some((
-            labels, raw_mean, centers, trend, norms, response, projection,
+            labels, raw_mean, centers, trend, norms, response, projection, inverse,
         ));
     }
     let fixed = 2 + p;
@@ -265,8 +314,11 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
     let mut linear = slope - slopes.dot(&coef);
     let mut offset = ym - means.dot(&coef);
     let mut terms = None;
-    if let Some((labels, raw_mean, centers, trend, norms, response, projection)) = adjustment {
-        let beta = (response - projection * &coef).component_div(&norms);
+    let mut report = None;
+    if let Some((labels, raw_mean, centers, trend, norms, response, projection, inverse)) =
+        adjustment
+    {
+        let beta = (response - &projection * &coef).component_div(&norms);
         linear -= trend.dot(&beta);
         offset -= centers.dot(&beta);
         // Center the smooth over training rows, including for nonuniform prior weights.
@@ -275,6 +327,77 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
         let parametric = centered - raw_mean.dot(&beta);
         if !parametric.is_finite() || !beta.iter().all(|v| v.is_finite()) {
             return Err("gam: nonfinite coefficients".into());
+        }
+        if let Some(grid) = evaluate {
+            use statrs::distribution::{ContinuousCDF, StudentsT};
+            let rdf = n as f64 - edf;
+            let scale = gcv * (rdf / n as f64);
+            if affine || scale <= 0. || rss <= 1e-26 * variation {
+                return Err(
+                    "gam: adjusted inference requires positive full-basis residual variation"
+                        .into(),
+                );
+            }
+            let dist = StudentsT::new(0., 1., rdf)?;
+            // The design was residualized in three steps. Apply the same transforms
+            // to any contrast, then sum variance across the orthogonal blocks.
+            let gram = &inverse * inverse.transpose();
+            let projected = projection.transpose();
+            let radial_map = w.transpose();
+            let se = |mass: f64, dx: f64, cov: &VecD<f64>, basis_row: &VecD<f64>| {
+                let ordinary = (cov - &centers * mass - &trend * dx).component_div(&norms);
+                let row = basis_row - &means * mass - &slopes * dx - &projected * &ordinary;
+                let v = (&vt * row).component_div(&d);
+                let variance = mass * mass / total
+                    + dx * dx / xx
+                    + ordinary.dot(&(&gram * &ordinary))
+                    + h.dot(&v.component_mul(&v));
+                (scale * variance).sqrt()
+            };
+            let mut params = Vec::with_capacity(p + 1);
+            // The centered smooth has zero unweighted mean on training rows.
+            // basis is m by (k - 2). idx selects a row per observation.
+            let avg = VecD::from_fn(basis.ncols(), |j, _| {
+                idx.iter().map(|&i| basis[(i, j)]).sum::<f64>() / n as f64
+            });
+            for j in 0..=p {
+                let mut unit = VecD::zeros(p);
+                let (label, mu, sd) = if j == 0 {
+                    (
+                        "(Intercept)",
+                        parametric,
+                        se(1., x.mean() - xm, &unit, &avg),
+                    )
+                } else {
+                    unit[j - 1] = 1.;
+                    (
+                        labels[j - 1].as_str(),
+                        beta[j - 1],
+                        se(0., 0., &unit, &VecD::zeros(k - 2)),
+                    )
+                };
+                let t = mu / sd;
+                let prob = 2. * dist.sf(t.abs());
+                if !t.is_finite() || !prob.is_finite() {
+                    return Err("gam: nonfinite adjusted test".into());
+                }
+                let mut value = bounds(mu, sd)?;
+                value["term"] = label.into();
+                value["t"] = t.into();
+                value["p"] = prob.into();
+                params.push(value);
+            }
+            let mut points = Vec::with_capacity(grid.x.len());
+            for (value, row) in grid.x.into_iter().zip(grid.rows) {
+                let u = (value - origin) / span;
+                let basis_row = &radial_map * radial_terms(&knots, u);
+                let cov = VecD::from_vec(row);
+                let mu = offset + linear * (u - xm) + basis_row.dot(&coef) + cov.dot(&beta);
+                let mut point = bounds(mu, se(1., u - xm, &cov, &basis_row))?;
+                point["x"] = value.into();
+                points.push(point);
+            }
+            report = Some((params, points));
         }
         terms = Some((labels, beta, parametric));
     }
@@ -291,6 +414,10 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
     if let Some((labels, beta, parametric)) = terms {
         out["model"] = serde_json::json!({"kind":"gaussian-adjusted-v1","smooth":out["model"],"names":labels,"coefficients":beta.as_slice()});
         out["parametric_intercept"] = parametric.into();
+    }
+    if let Some((params, points)) = report {
+        out["parameters"] = params.into();
+        out["points"] = points.into();
     }
     if weighted || p > 0 {
         let rdf = n as f64 - edf;
@@ -338,33 +465,13 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
                 .map(|(s, y)| s.sqrt() * y / scale.sqrt()),
         );
         let smooth_p = smooth_test(&scores, ref_df, rdf)?;
-        let crit = 1.959963984540054;
-        let bounds = |mu: f64, se: f64| -> Res<serde_json::Value> {
-            let lo = mu - crit * se;
-            let hi = mu + crit * se;
-            if !lo.is_finite() || !hi.is_finite() {
-                return Err("gam: interval overflow".into());
-            }
-            Ok(serde_json::json!({"estimate":mu,"se":se,"lower":lo,"upper":hi}))
-        };
         if ![t, p, f, fp].iter().all(|v| v.is_finite()) {
             return Err("gam: nonfinite inference".into());
         }
         let mut points = Vec::with_capacity(grid.len());
         for value in grid {
             let u = (value - origin) / span;
-            let radial = VecD::from_iterator(
-                m,
-                knots.iter().map(|&a| {
-                    if u < 0. {
-                        a * a * (a - 3. * u)
-                    } else if u > 1. {
-                        (1. - a).powi(2) * (1. - a + 3. * (u - 1.))
-                    } else {
-                        (u - a).abs().powi(3)
-                    }
-                }),
-            );
+            let radial = radial_terms(&knots, u);
             let mu = intercept + linear * u + weights.dot(&radial);
             // Conditional posterior covariance in the orthogonalized design.
             let row = w.transpose() * radial - &means - &slopes * (u - xm);
@@ -449,6 +556,28 @@ mod tests {
         assert_eq!(p, smooth_test(&[1., -2., 0.5], 2.4, 30.).unwrap());
         // mgcv 1.9-1 testStat(c(3,4,.5),diag(3),diag(c(9,4,1)),rank=2.4,res.df=30)
         assert!((p - 0.1317061871777757).abs() < 1e-5);
+    }
+    #[test]
+    fn adjusted_inference() {
+        let input = serde_json::json!({"x":[1,2,3,4,5,6],"y":[1,4,3,8,1,5],"k":3,"names":["a"],"covariates":[[0],[1],[0],[1],[0],[1]]});
+        let fit = |s: &serde_json::Value| gam_gaussian(&s.to_string(), "");
+        let mut bare = input.clone();
+        bare.as_object_mut().unwrap().remove("covariates");
+        bare.as_object_mut().unwrap().remove("names");
+        bare["evaluate"] = serde_json::json!({"names":[],"x":[1],"rows":[[]]});
+        assert!(fit(&bare).is_err());
+        let mut req = input.clone();
+        req["evaluate"] = serde_json::json!({"names":["a"],"x":[0,7],"rows":[[0],[1]]});
+        let result: serde_json::Value = serde_json::from_str(&fit(&req).unwrap()).unwrap();
+        let plain: serde_json::Value = serde_json::from_str(&fit(&input).unwrap()).unwrap();
+        assert_eq!(result["model"], plain["model"]);
+        assert_eq!(result["parameters"].as_array().unwrap().len(), 2);
+        assert!(result["points"][1]["se"].as_f64().unwrap() > 0.);
+        req["evaluate"]["names"] = serde_json::json!(["wrong"]);
+        assert!(fit(&req).is_err());
+        req["evaluate"]["names"] = serde_json::json!(["a"]);
+        req["evaluate"]["rows"] = serde_json::json!([[0]]);
+        assert!(fit(&req).is_err());
     }
     #[test]
     fn covariate_validation() {

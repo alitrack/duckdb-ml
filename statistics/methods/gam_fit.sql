@@ -60,3 +60,20 @@ SELECT (r->>'n')::BIGINT AS n,(r->>'k')::INT AS k,(r->>'edf')::DOUBLE AS edf,
  n-edf AS residual_df,edf-1-len((r->'model'->'names')::VARCHAR[]) AS smooth_edf,(r->>'scale_est')::DOUBLE AS scale_est,
  (r->>'adjusted_r_squared')::DOUBLE AS adjusted_r_squared,
  (r->>'deviance_explained')::DOUBLE AS deviance_explained FROM fitted;
+
+CREATE OR REPLACE TEMP MACRO ml_stat_infer_adjusted_gam_gaussian(x0,y0,rows0,names0,grid0,newrows0,newnames0,k0 := 10,weights0 := NULL) AS TABLE
+WITH fitted AS MATERIALIZED (
+ SELECT ml_gam_gaussian(json_object('x',x0,'y',y0,'k',k0,'weights',weights0,
+ 'evaluate',json_object('x',grid0,'rows',newrows0,'names',newnames0),
+ 'covariates',IF(rows0 IS NULL,error('gam: missing covariates'),rows0),'names',names0)::VARCHAR)::JSON AS r
+)
+SELECT (r->>'n')::BIGINT AS n,(r->>'k')::INT AS k,(r->>'edf')::DOUBLE AS edf,
+ (r->>'gcv')::DOUBLE AS gcv,CASE WHEN (r->>'parametric_intercept') IS NULL THEN error('gam: missing covariates')
+ ELSE (r->'model')::STRUCT(kind VARCHAR,names VARCHAR[],coefficients DOUBLE[],
+ smooth STRUCT(kind VARCHAR,origin DOUBLE,span DOUBLE,knots DOUBLE[],weights DOUBLE[],intercept DOUBLE,linear DOUBLE)) END AS model,
+ (r->>'parametric_intercept')::DOUBLE AS parametric_intercept,
+ n-edf AS residual_df,edf-1-len((r->'model'->'names')::VARCHAR[]) AS smooth_edf,(r->>'scale_est')::DOUBLE AS scale_est,
+ (r->>'adjusted_r_squared')::DOUBLE AS adjusted_r_squared,
+ (r->>'deviance_explained')::DOUBLE AS deviance_explained,
+ (r->'parameters')::STRUCT(term VARCHAR,estimate DOUBLE,se DOUBLE,t DOUBLE,p DOUBLE,lower DOUBLE,upper DOUBLE)[] AS parameters,
+ (r->'points')::STRUCT(x DOUBLE,estimate DOUBLE,se DOUBLE,lower DOUBLE,upper DOUBLE)[] AS points FROM fitted;
