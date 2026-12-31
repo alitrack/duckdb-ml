@@ -56,6 +56,25 @@ SELECT list([x::VARCHAR,arm,a::VARCHAR,sex] ORDER BY i) AS xs,list(1+(i%5)*0.4 O
 CREATE TEMP TABLE simple_factor AS FROM ml_stat_infer_factor_gam_gaussian((SELECT xs FROM simple_input),(SELECT ys FROM simple_input),
  ['x','arm','a','sex'],[8],[NULL,'A',NULL,'F'],[['-0.1','B','0','M'],['0.4','C','1','F'],['1.2','A','-1','M']],['x','arm','a','sex']);
 SELECT IF(abs(ordinary_tests[1].p-0.33738304524)<1e-6,'Single factor OK',error('single factor')) FROM simple_factor;
+-- mgcv 1.9-1 Gaussian GCV, arm + s(x,by=arm,k=6), then arm*a + s(x,k=6).
+CREATE TEMP TABLE obs AS WITH d AS (SELECT i,i/120.0 AS x,cos(1.13*i) AS a,['A','B','C'][1+i%3] AS arm FROM range(1,121)t(i))
+SELECT list(x ORDER BY i) AS xs,list(arm ORDER BY i) AS labels,list([x::VARCHAR,arm,a::VARCHAR] ORDER BY i) AS rows_x,
+ list(1+i%5*0.4 ORDER BY i) AS ws,list(0.13*sin(1.87*i)+0.1*cos(0.61*i)+0.3*(arm='B')::INT+
+ if(arm='A',sin(7*x),if(arm='B',0.04*cos(5*x),0.4*sin(4*x))) ORDER BY i) AS ys FROM d;
+CREATE TEMP TABLE curves AS FROM ml_stat_infer_by_gam_gaussian((SELECT xs FROM obs),(SELECT ys FROM obs),(SELECT labels FROM obs),'B',[-0.1,0.4,1.2],['B','A','B'],6,(SELECT ws FROM obs));
+SELECT IF(group_test.df=2 AND abs(group_test.f-54.0349682358)<1e-5 AND tests[1].term='B'
+ AND abs(tests[1].p-0.33421215268)<1e-6 AND abs(points[3].se-0.0791786128)<1e-6
+ AND abs(points[1].estimate-0.37397622054)<1e-6,'By-level OK',error('by-level inference')) FROM curves;
+COPY curves TO '$out/by.parquet' (FORMAT PARQUET);
+CREATE TEMP TABLE interact_obs AS WITH d AS (SELECT i,i/120.0 AS x,cos(1.13*i) AS a,['A','B','C'][1+i%3] AS arm FROM range(1,121)t(i))
+SELECT list(x ORDER BY i) AS xs,list(arm ORDER BY i) AS labels,list([x::VARCHAR,arm,a::VARCHAR] ORDER BY i) AS rows_x,
+ list(1+i%5*0.4 ORDER BY i) AS ws,list(0.13*sin(1.87*i)+0.1*cos(0.61*i)+0.3*(arm='B')::INT+
+ sin(7*x)+0.3*a+0.05*a*(arm='B')::int ORDER BY i) AS ys FROM d;
+CREATE TEMP TABLE interact_fit AS FROM ml_stat_infer_interaction_gam_gaussian((SELECT rows_x FROM interact_obs),(SELECT ys FROM interact_obs),['x','arm','a'],[6],[NULL,'B',NULL],[['arm','a']],[['-0.1','B','0'],['0.4','A','1'],['1.2','B','-1']],['x','arm','a'],(SELECT ws FROM interact_obs));
+SELECT IF(ordinary_tests[-1].variables=['arm','a'] AND ordinary_tests[-1].df=2
+ AND abs(ordinary_tests[-1].p-0.1658683301)<1e-6 AND abs(points[2].se-0.03914783819)<1e-6
+ AND coefficients[-1].rhs.variable_name='a','Interaction OK',error('interaction')) FROM interact_fit;
+COPY interact_fit TO '$out/interact.parquet' (FORMAT PARQUET);
 COPY joint TO '$out/joint.parquet' (FORMAT PARQUET);
 CREATE TEMP TABLE inputs AS SELECT list(x ORDER BY i) AS xs,list(sin(7*x)+0.22*cos(i*2.1)+0.15*sin(i*0.7) ORDER BY i) AS ys FROM (SELECT i,i/64.0 AS x FROM range(1,65) t(i));
 CREATE TEMP TABLE report AS FROM ml_stat_summary_gam_gaussian((SELECT xs FROM inputs),(SELECT ys FROM inputs));
@@ -151,6 +170,12 @@ SELECT IF(count(*)=7 AND countif(abs(fit-expected)<1e-6)=7
 replay -c "CREATE TEMP TABLE fac AS FROM '$out/factor.parquet';
 SELECT IF(count(*)=3 AND countif(abs(fit-[-1.03714696446,1.32863321602,2.93454631589][row_id])<1e-6)=3,
  'Factor replay OK',error('factor replay')) FROM ml_stat_score_factor_gam_gaussian((SELECT model FROM fac),[['-0.1','0.6','B','0','M'],['0.4','1.2','C','1','F'],['1.2','-0.2','A','-1','M']],['x','z','arm','a','sex']);"
+replay -c "CREATE TEMP TABLE curves AS FROM '$out/by.parquet';
+SELECT IF(count(*)=3 AND countif(abs(fit-[0.37397622054,0.3300959541,0.3122708708][row_id])<1e-6)=3,
+ 'by replay OK',error('by replay')) FROM ml_stat_score_by_gam_gaussian((SELECT model FROM curves),[-0.1,0.4,1.2],['B','A','B']);"
+replay -c "CREATE TEMP TABLE curves AS FROM '$out/interact.parquet';
+SELECT IF(count(*)=3 AND countif(abs(fit-[-0.21737383196,0.626159358,2.043638499][row_id])<1e-6)=3,
+ 'interact replay OK',error('interact replay')) FROM ml_stat_score_factor_gam_gaussian((SELECT model FROM curves),[['-0.1','B','0'],['0.4','A','1'],['1.2','B','-1']],['x','arm','a']);"
 reject() {
  if replay -c "$2" >"$out/error" 2>&1; then exit 1; fi
  grep -F "$1" "$out/error" >/dev/null || { cat "$out/error"; exit 1; }
@@ -165,3 +190,5 @@ reject 'invalid additive rows' "FROM ml_stat_score_additive_gam_gaussian((SELECT
 reject 'unobserved reference' "FROM ml_stat_learn_design(['arm'],['C'],[['A'],['B']]);"
 reject 'complete training rows' "FROM ml_stat_learn_design(['arm'],['A'],[['A'],[NULL]]);"
 reject 'unknown level' "FROM ml_stat_score_factor_gam_gaussian((SELECT model FROM '$out/factor.parquet'),[['-0.1','0.6','D','0','M'],['0.4','1.2','C','1','F'],['1.2','-0.2','A','-1','M']],['x','z','arm','a','sex']);"
+reject 'unknown or misaligned' "FROM ml_stat_score_by_gam_gaussian((SELECT model FROM '$out/by.parquet'),[1],['D']);"
+reject 'invalid by-level model' "FROM ml_stat_score_by_gam_gaussian((SELECT struct_update(model,coefficients:=[]) FROM '$out/by.parquet'),[1],['B']);"

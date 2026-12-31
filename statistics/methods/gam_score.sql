@@ -71,3 +71,23 @@ WITH saved AS MATERIALIZED (SELECT model0 AS artifact), encoded AS MATERIALIZED 
 FROM ml_stat_score_additive_gam_gaussian((SELECT artifact.fit FROM saved),
  (SELECT IF(len(excluded_ids)=0,features,error('gam: incomplete factor evaluation rows')) FROM encoded),
  (SELECT columns FROM encoded));
+
+CREATE OR REPLACE TEMP MACRO ml_stat_score_by_gam_gaussian(model0,grid0,newgroups0) AS TABLE
+WITH args AS MATERIALIZED (SELECT model0 AS m,grid0::DOUBLE[] AS gx,newgroups0::VARCHAR[] AS gl),
+checked AS MATERIALIZED (
+ SELECT * FROM args WHERE CASE WHEN m.kind IS DISTINCT FROM 'gaussian-by-v1' OR m.names IS NULL
+ OR len(m.names) NOT BETWEEN 2 AND 6 OR list_unique(m.names)<>len(m.names)
+ OR len(list_filter(m.names,lambda v:trim(v)=''))>0 OR len(m.terms) IS DISTINCT FROM len(m.names)
+ OR list_count(m.terms)<>len(m.names) OR len(m.coefficients) IS DISTINCT FROM len(m.names)-1
+ OR len(list_filter([m.intercept] || m.coefficients,lambda v:v IS NULL OR NOT isfinite(v)))>0
+ THEN error('gam: invalid by-level model')
+ WHEN gx IS NULL OR gl IS NULL OR len(gx)=0 OR len(gx)<>len(gl) OR list_count(gl)<>len(gl)
+ OR NOT list_has_all(m.names,gl) THEN error('gam: unknown or misaligned prediction groups') ELSE true END
+), requests AS MATERIALIZED (
+ SELECT i,m.terms[j] AS curve,gx[i] AS x,m.intercept+IF(j=1,0,m.coefficients[j-1]) AS base
+ FROM checked,range(1,len(gx)+1) r(i),LATERAL (SELECT list_position(m.names,gl[i]) AS j)
+), predictions AS MATERIALIZED (
+ SELECT i,base+s.fit AS prediction FROM requests,LATERAL ml_stat_score_gam_gaussian(curve,[x]) s
+)
+SELECT i AS row_id,IF(isfinite(prediction),prediction,error('gam: by-level prediction overflow')) AS fit
+FROM predictions ORDER BY i;

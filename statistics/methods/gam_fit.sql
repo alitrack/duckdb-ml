@@ -103,15 +103,15 @@ SELECT (r->>'n')::BIGINT AS n,(r->>'edf')::DOUBLE AS edf,(r->>'gcv')::DOUBLE AS 
  (r->'tests')::STRUCT(term VARCHAR,edf DOUBLE,ref_df DOUBLE,f_low DOUBLE,f_high DOUBLE,p DOUBLE)[] AS tests,
  (r->'points')::STRUCT(estimate DOUBLE,se DOUBLE,lower DOUBLE,upper DOUBLE)[] AS points FROM fitted;
 
-CREATE OR REPLACE TEMP MACRO ml_stat_infer_factor_gam_gaussian(rows0,y0,names0,dims0,refs0,newrows0,newnames0,weights0 := NULL) AS TABLE
+CREATE OR REPLACE TEMP MACRO ml_stat__factor_gam(rows0,y0,names0,dims0,refs0,pairs0,newrows0,newnames0,weights0 := NULL) AS TABLE
 WITH training AS MATERIALIZED (
- FROM ml_stat_learn_design(names0,refs0,rows0)
+ FROM ml_stat_learn_design(names0,refs0,rows0,pairs0)
 ), prediction AS MATERIALIZED (
  FROM ml_stat_apply_design((SELECT dictionary FROM training),newnames0,newrows0)
 ), fitted AS MATERIALIZED (
  SELECT t.dictionary,t.term_map,ml_gam_gaussian(json_object('rows',t.features,'names',t.columns,
  'smooths',dims0,'y',y0,'weights',weights0,
- 'groups',list_transform(t.term_map[len(dims0)+1:],lambda item:item.lhs.variable_name),
+ 'groups',list_transform(t.term_map[len(dims0)+1:],lambda item:item.block_id::VARCHAR),
  'evaluate',json_object('rows',v.features,'names',v.columns))::VARCHAR)::JSON AS r
  FROM training t,prediction v WHERE CASE
  WHEN dims0 IS NULL OR len(dims0) NOT BETWEEN 1 AND 6 OR len(dims0)>=len(t.dictionary.inputs)
@@ -119,6 +119,11 @@ WITH training AS MATERIALIZED (
  OR len(list_filter(t.dictionary.levels[1:len(dims0)],lambda lv:len(lv)>0))>0
  OR len(list_filter(t.dictionary.levels,lambda lv:len(lv)>0))=0
  THEN error('gam: require numeric smooths followed by at least one factor')
+ WHEN len(list_filter(t.term_map,lambda item:item.rhs IS NOT NULL AND
+ (list_position(t.dictionary.inputs,item.lhs.variable_name)<=len(dims0)
+ OR list_position(t.dictionary.inputs,item.rhs.variable_name)<=len(dims0)
+ OR (item.lhs.category IS NULL)=(item.rhs.category IS NULL))))>0
+ THEN error('gam: interactions require one factor and one ordinary numeric predictor')
  WHEN len(v.excluded_ids)>0 THEN error('gam: incomplete factor evaluation rows') ELSE true END
 ), decoded AS MATERIALIZED (
  SELECT dictionary,term_map,(r->>'n')::BIGINT AS n,(r->>'edf')::DOUBLE AS edf,(r->>'gcv')::DOUBLE AS gcv,
@@ -132,6 +137,47 @@ WITH training AS MATERIALIZED (
 )
 SELECT n,edf,gcv,smooth_edf,scale_est,residual_df,struct_pack(dictionary:=dictionary,fit:=fit_model) AS model,
  list_transform(smooth_tests,lambda s,j:struct_update(s,term:=dictionary.inputs[j])) AS tests,
- ordinary_tests,list_transform(term_map[len(smooth_edf)+1:],lambda item,j:
+ ordinary_tests,term_map[len(smooth_edf)+1:] AS descriptors,list_transform(term_map[len(smooth_edf)+1:],lambda item,j:
  struct_pack(term:=item.lhs.variable_name,category:=item.lhs.category,reference_level:=item.lhs.reference_level,
  estimate:=fit_model.coefficients[j])) AS coefficients,points FROM decoded;
+
+CREATE OR REPLACE TEMP MACRO ml_stat_infer_factor_gam_gaussian(rows0,y0,names0,dims0,refs0,newrows0,newnames0,weights0 := NULL) AS TABLE
+SELECT * EXCLUDE(descriptors) REPLACE (list_transform(ordinary_tests,lambda t:
+ struct_update(t,term:=model.dictionary.inputs[t.term::BIGINT])) AS ordinary_tests)
+FROM ml_stat__factor_gam(rows0,y0,names0,dims0,refs0,[],newrows0,newnames0,weights0);
+
+CREATE OR REPLACE TEMP MACRO ml_stat_infer_interaction_gam_gaussian(rows0,y0,names0,dims0,refs0,pairs0,newrows0,newnames0,weights0 := NULL) AS TABLE
+SELECT * EXCLUDE(descriptors) REPLACE (
+ list_transform(ordinary_tests,lambda t:struct_pack(variables:=CASE WHEN t.term::BIGINT<=len(model.dictionary.inputs)
+ THEN [model.dictionary.inputs[t.term::BIGINT]] ELSE model.dictionary.pairs[t.term::BIGINT-len(model.dictionary.inputs)] END,
+ df:=t.df,f:=t.f,p:=t.p)) AS ordinary_tests,
+ list_transform(descriptors,lambda d,j:struct_pack(lhs:=d.lhs,rhs:=d.rhs,estimate:=coefficients[j].estimate)) AS coefficients)
+FROM ml_stat__factor_gam(rows0,y0,names0,dims0,refs0,pairs0,newrows0,newnames0,weights0)
+WHERE IF(len(model.dictionary.pairs)>0,true,error('gam: expected interaction pairs'));
+
+-- One joint fit with one centered smooth per unordered factor level.
+CREATE OR REPLACE TEMP MACRO ml_stat_infer_by_gam_gaussian(x0,y0,groups0,ref0,grid0,newgroups0,k0 := 10,weights0 := NULL) AS TABLE
+WITH data_by AS MATERIALIZED (
+ SELECT x0::DOUBLE[] AS xs,groups0::VARCHAR[] AS labels,ref0::VARCHAR AS ref,
+ grid0::DOUBLE[] AS gx,newgroups0::VARCHAR[] AS gl
+), levels_by AS MATERIALIZED (
+ SELECT *,[ref] || list_sort(list_filter(list_distinct(labels),lambda v:v<>ref)) AS lv
+ FROM data_by WHERE CASE WHEN labels IS NULL OR xs IS NULL OR len(xs)<>len(labels)
+ OR list_unique(labels) NOT BETWEEN 2 AND 6 OR list_count(labels)<>len(labels)
+ OR ref IS NULL OR NOT list_contains(labels,ref) THEN error('gam: invalid training groups or reference')
+ WHEN gx IS NULL OR gl IS NULL OR len(gx)<>len(gl) OR list_count(gl)<>len(gl)
+ OR NOT list_has_all(labels,gl) THEN error('gam: unknown or misaligned prediction groups') ELSE true END
+), fitted AS MATERIALIZED (
+ SELECT ml_gam_gaussian(json_object('by_level',true,'names',lv,'smooths',repeat([k0],len(lv)),
+ 'rows',list_transform(xs,lambda v,i:[v,list_position(lv,labels[i])]),'y',y0,'weights',weights0,
+ 'evaluate',json_object('names',lv,'rows',list_transform(gx,lambda v,i:[v,list_position(lv,gl[i])])))::VARCHAR)::JSON AS r
+ FROM levels_by
+)
+SELECT (r->>'n')::BIGINT AS n,(r->>'edf')::DOUBLE AS edf,(r->>'gcv')::DOUBLE AS gcv,
+ (r->>'scale_est')::DOUBLE AS scale_est,(r->>'residual_df')::DOUBLE AS residual_df,
+ (r->'model')::STRUCT(kind VARCHAR,names VARCHAR[],intercept DOUBLE,
+ terms STRUCT(kind VARCHAR,origin DOUBLE,span DOUBLE,knots DOUBLE[],weights DOUBLE[],intercept DOUBLE,linear DOUBLE)[],
+ coefficients DOUBLE[]) AS model,
+ (r->'tests')::STRUCT(term VARCHAR,edf DOUBLE,ref_df DOUBLE,f_low DOUBLE,f_high DOUBLE,p DOUBLE)[] AS tests,
+ (r->'ordinary_tests'->0)::STRUCT(term VARCHAR,df BIGINT,f DOUBLE,p DOUBLE) AS group_test,
+ (r->'points')::STRUCT(estimate DOUBLE,se DOUBLE,lower DOUBLE,upper DOUBLE)[] AS points FROM fitted;

@@ -7,7 +7,7 @@ Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use C
 FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
 ```
 
-The example uses DuckDB regression aggregates. The 55 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+The example uses DuckDB regression aggregates. The 56 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
 
 ```sql
 LOAD '/absolute/path/to/ml.duckdb_extension';
@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 29 macros. The complete set has 66 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 32 macros. The complete set has 69 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -262,3 +262,32 @@ FROM ml_stat_score_factor_gam_gaussian((SELECT model FROM example_factor),[['3',
 covariance block and residual degrees of freedom. For a three-level factor the null sets both contrasts
 to zero. `tests` covers smooths and `points` gives pointwise mean intervals. All inference conditions
 on the selected penalties. Factor-specific curves and interactions are outside this interface.
+
+## Group-specific slopes and smooth curves
+
+For a common smooth and different linear slopes, use
+`ml_stat_infer_interaction_gam_gaussian(rows,y,names,dims,refs,pairs,newrows,newnames,weights0 := NULL)`.
+For example, `names=['x','arm','a']`, `dims=[6]`, `refs=[NULL,'B',NULL]` and `pairs=[['arm','a']]`
+fit `s(x,k=6) + arm * a`. Each pair needs a factor and an ordinary numeric column. The main effects
+remain in the model. Each `ordinary_tests` row identifies the original `variables`. The interaction
+row tests equal slopes across groups. The factor main effect compares groups at `a=0`.
+`coefficients` retains both sides of each product. Replay with `ml_stat_score_factor_gam_gaussian`.
+The reusable `ml_stat_learn_design` also accepts an optional fourth argument for interaction pairs.
+
+For `group + s(x,by=group,k=k)` use
+`ml_stat_infer_by_gam_gaussian(x,y,groups,reference,grid,newgroups,k0 := 10,weights0 := NULL)`.
+Supply 2–6 unordered labels and one observed reference. The joint model uses one common thin plate
+basis centered across the training rows, separate penalties per level and one residual scale.
+The design must have full rank with at most 64 columns (`levels * k`) and fewer columns than rows.
+The reference is first in `model.names`. `group_test` tests the group offsets, and each row of `tests`
+tests whether that group's centered smooth is zero. Neither test establishes equal curve shapes.
+`points` contains conditional pointwise mean intervals. For SQL-only predictions, save `model`
+and supply one known label for each new value in the same order.
+
+```sql
+CREATE TEMP TABLE curves AS FROM ml_stat_infer_by_gam_gaussian(
+  range(1,25),list_transform(range(1,25),lambda i:sin(i/4.0)+0.3*(i%2)+0.1*cos(i)),
+  repeat(['A','B'],12),'A',[8,8],['A','B'],5);
+SELECT group_test,tests,points FROM curves;
+FROM ml_stat_score_by_gam_gaussian((SELECT model FROM curves),[8,8],['A','B']);
+```

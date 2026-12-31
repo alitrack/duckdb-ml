@@ -11,6 +11,8 @@ pub(super) struct Request {
     weights: Option<Vec<f64>>,
     evaluate: Option<Grid>,
     groups: Option<Vec<String>>,
+    #[serde(default)]
+    by_level: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -162,6 +164,14 @@ fn wald(
     }
     Ok(tests)
 }
+fn inactive(blocks: &[std::ops::Range<usize>], level: usize) -> impl Iterator<Item = usize> + '_ {
+    blocks
+        .iter()
+        .enumerate()
+        .filter(move |(j, _)| j + 1 != level)
+        .flat_map(|(j, b)| std::iter::once(j + 1).chain(b.clone()))
+}
+
 pub(super) fn fit(req: Request) -> Res<String> {
     let Request {
         rows,
@@ -170,11 +180,29 @@ pub(super) fn fit(req: Request) -> Res<String> {
         y,
         weights,
         evaluate,
-        groups,
+        mut groups,
+        by_level,
     } = req;
     let n = y.len();
     let q = smooths.len();
-    let p = names.len();
+    // A by-level input row contains x and a one-based level index. Fit q
+    // masked smooths plus q-1 treatment indicators under a single GCV criterion.
+    if by_level {
+        if !(2..=6).contains(&q) || names.len() != q || groups.is_some() || evaluate.is_none() {
+            return Err("gam: invalid by-level specification".into());
+        }
+        groups = Some(vec!["group".into(); q - 1]);
+    }
+    let p = if by_level { 2 * q - 1 } else { names.len() };
+    let invalid = |r: &Vec<f64>| {
+        r.iter().any(|v| !v.is_finite())
+            || if by_level {
+                r.len() != 2 || r[1].fract() != 0. || !(1.0..=q as f64).contains(&r[1])
+            } else {
+                r.len() != p
+            }
+    };
+
     if !(1..=6).contains(&q)
         || (q == 1 && groups.is_none())
         || p < q
@@ -186,9 +214,7 @@ pub(super) fn fit(req: Request) -> Res<String> {
             .any(|(i, s)| s.trim().is_empty() || names[..i].contains(s))
         || n > 20000
         || rows.len() != n
-        || rows
-            .iter()
-            .any(|r| r.len() != p || r.iter().any(|v| !v.is_finite()))
+        || rows.iter().any(invalid)
         || y.iter().any(|v| !v.is_finite())
     {
         return Err("gam: invalid joint rows, names or smooth dimensions".into());
@@ -207,10 +233,7 @@ pub(super) fn fit(req: Request) -> Res<String> {
     if let Some(grid) = &evaluate {
         if grid.names != names
             || !(1..=4096).contains(&grid.rows.len())
-            || grid
-                .rows
-                .iter()
-                .any(|r| r.len() != p || r.iter().any(|x| !x.is_finite()))
+            || grid.rows.iter().any(invalid)
         {
             return Err(
                 "gam: require 1 to 4096 finite joint evaluation rows with matching column order"
@@ -239,7 +262,10 @@ pub(super) fn fit(req: Request) -> Res<String> {
     let mut bases = Vec::new();
     let mut start = p + 1;
     for (j, &k) in smooths.iter().enumerate() {
-        let xs: Vec<_> = rows.iter().map(|r| r[j]).collect();
+        let xs: Vec<_> = rows
+            .iter()
+            .map(|r| r[if by_level { 0 } else { j }])
+            .collect();
         let b = thin_plate(&xs, k)?;
         let block = start..start + k - 2;
         for (i, &id) in b.idx.iter().enumerate() {
@@ -254,12 +280,24 @@ pub(super) fn fit(req: Request) -> Res<String> {
     }
     for j in q..p {
         for i in 0..n {
-            design[(i, j + 1)] = rows[i][j];
+            design[(i, j + 1)] = if by_level {
+                u8::from(rows[i][1] as usize == j - q + 2) as f64
+            } else {
+                rows[i][j]
+            };
         }
     }
     let means = design.row_mean();
     for j in 1..cols {
         design.column_mut(j).add_scalar_mut(-means[j]);
+    }
+    // Center the common basis on all training x values before masking.
+    if by_level {
+        for (i, row) in rows.iter().enumerate() {
+            for h in inactive(&blocks, row[1] as usize) {
+                design[(i, h)] = 0.;
+            }
+        }
     }
     for mut col in design.column_iter_mut() {
         col.component_mul_assign(&root);
@@ -320,6 +358,9 @@ pub(super) fn fit(req: Request) -> Res<String> {
         terms.push(json!({"kind":"gaussian-tp-v1","origin":b.origin,"span":b.span,"knots":b.knots,"weights":radial.as_slice(),"linear":linear,"intercept":offset}));
     }
     let mut report = json!({"n":n,"edf":fit.edf,"gcv":fit.gcv,"smooth_edf":fit.term_df,"model":{"kind":"gaussian-additive-v1","names":names,"intercept":intercept,"terms":terms,"coefficients":beta.rows(q+1,p-q).as_slice()}});
+    if by_level {
+        report["model"]["kind"] = "gaussian-by-v1".into();
+    }
     if let Some(grid) = evaluate {
         let rdf = n as f64 - fit.edf;
         let scale = fit.gcv * rdf / n as f64;
@@ -358,17 +399,26 @@ pub(super) fn fit(req: Request) -> Res<String> {
             let mut v = VecD::zeros(cols);
             v[0] = 1.;
             for (j, b) in bases.iter().enumerate() {
-                let z = (row[j] - b.origin) / b.span;
+                let z = (row[if by_level { 0 } else { j }] - b.origin) / b.span;
                 v[j + 1] = z;
                 let h = &sys.blocks[j];
                 let basis = b.w.tr_mul(&super::radial_terms(&b.knots, z));
                 v.rows_mut(h.start, h.len()).copy_from(&basis);
             }
             for j in q..p {
-                v[j + 1] = row[j];
+                v[j + 1] = if by_level {
+                    u8::from(row[1] as usize == j - q + 2) as f64
+                } else {
+                    row[j]
+                };
             }
             for j in 1..cols {
                 v[j] -= means[j];
+            }
+            if by_level {
+                for h in inactive(&sys.blocks, row[1] as usize) {
+                    v[h] = 0.;
+                }
             }
             v.component_div_assign(&scales);
             let variance = scale * v.dot(&(&fit.inverse * &v));
@@ -392,6 +442,27 @@ pub(super) fn fit(req: Request) -> Res<String> {
 #[cfg(test)]
 mod multi_tests {
     use super::super::gam_gaussian;
+    #[test]
+    fn by_group() {
+        let mut v = serde_json::json!({"names":["A","B"],"smooths":[4,4],"by_level":true,
+        "rows":(0..48).map(|i|[i/2,1+i%2]).collect::<Vec<_>>(),
+        "y":(0..48).map(|i|(i as f64*0.24).sin()+3.*(i%2) as f64+0.1*(i as f64).cos()).collect::<Vec<_>>(),
+        "evaluate":{"rows":[[10,1],[10,2]],"names":["A","B"]}});
+        let fit = |v: &serde_json::Value| gam_gaussian(&v.to_string(), "");
+        let r: serde_json::Value = serde_json::from_str(&fit(&v).unwrap()).unwrap();
+        assert_eq!(r["model"]["kind"], "gaussian-by-v1");
+        assert!(
+            (r["points"][1]["estimate"].as_f64().unwrap()
+                - r["points"][0]["estimate"].as_f64().unwrap()
+                - 3.)
+                .abs()
+                < 0.5
+        );
+        for bad in [0., 1.5, 3.] {
+            v["evaluate"]["rows"][0][1] = bad.into();
+            assert!(fit(&v).is_err());
+        }
+    }
     #[test]
     fn grouped_wald() {
         let beta = super::VecD::from_vec(vec![0., 0., 1., 2.]);

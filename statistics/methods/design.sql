@@ -68,7 +68,7 @@ CREATE OR REPLACE TEMP MACRO ml_stat_apply_design(saved_dictionary,input_names,i
 FROM ml_stat__design_matrix(saved_dictionary,input_names,input_rows,false);
 
 -- NULL reference marks a numeric column. Learn labels from complete training data only.
-CREATE OR REPLACE TEMP MACRO ml_stat_learn_design(names0,refs0,rows0) AS TABLE
+CREATE OR REPLACE TEMP MACRO ml_stat_learn_design(names0,refs0,rows0,interactions := []) AS TABLE
 WITH supplied AS MATERIALIZED (
  SELECT names0::VARCHAR[] AS labels,refs0::VARCHAR[] AS refs,rows0::VARCHAR[][] AS data_rows
 ), observed AS MATERIALIZED (
@@ -83,4 +83,4 @@ WITH supplied AS MATERIALIZED (
  WHEN NOT list_contains(found[j],ref) THEN error('design: unobserved reference')
  ELSE [ref] || list_filter(found[j],lambda v:v<>ref) END) AS levels0 FROM observed
 )
-FROM ml_stat_fit_design(names0,(SELECT levels0 FROM learned),rows0);
+FROM ml_stat_fit_design(names0,(SELECT levels0 FROM learned),rows0,interactions);
