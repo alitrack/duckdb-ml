@@ -17,3 +17,4 @@
 .read methods/curve_intervals.sql
 .read methods/cox_ph_long.sql
 .read methods/formula.sql
+.read methods/ns.sql
