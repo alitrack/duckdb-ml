@@ -66,3 +66,21 @@ FROM ml_stat__design_matrix(struct_pack(kind:='treatment-v1',inputs:=input_names
 
 CREATE OR REPLACE TEMP MACRO ml_stat_apply_design(saved_dictionary,input_names,input_rows) AS TABLE
 FROM ml_stat__design_matrix(saved_dictionary,input_names,input_rows,false);
+
+-- NULL reference marks a numeric column. Learn labels from complete training data only.
+CREATE OR REPLACE TEMP MACRO ml_stat_learn_design(names0,refs0,rows0) AS TABLE
+WITH supplied AS MATERIALIZED (
+ SELECT names0::VARCHAR[] AS labels,refs0::VARCHAR[] AS refs,rows0::VARCHAR[][] AS data_rows
+), observed AS MATERIALIZED (
+ SELECT labels,refs,data_rows,list_transform(refs,lambda ref,j:CASE WHEN ref IS NULL THEN []::VARCHAR[]
+ ELSE list_sort(list_distinct(list_transform(data_rows,lambda row_values:row_values[j]))) END) AS found
+ FROM supplied WHERE CASE WHEN labels IS NULL OR refs IS NULL OR len(refs)<>len(labels)
+ THEN error('design: expected one reference slot per column')
+ WHEN data_rows IS NULL OR len(data_rows)=0 OR len(list_filter(data_rows,lambda r:r IS NULL OR len(r)<>len(labels) OR list_count(r)<>len(r)))>0
+ THEN error('design: expected complete training rows') ELSE true END
+), learned AS MATERIALIZED (
+ SELECT list_transform(refs,lambda ref,j:CASE WHEN ref IS NULL THEN []::VARCHAR[]
+ WHEN NOT list_contains(found[j],ref) THEN error('design: unobserved reference')
+ ELSE [ref] || list_filter(found[j],lambda v:v<>ref) END) AS levels0 FROM observed
+)
+FROM ml_stat_fit_design(names0,(SELECT levels0 FROM learned),rows0);

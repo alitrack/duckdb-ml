@@ -35,6 +35,27 @@ SELECT list([x,z] ORDER BY i) AS zs,list(1+(i%5)*0.4 ORDER BY i) AS ws,
 CREATE TEMP TABLE weak_joint AS FROM ml_stat_infer_additive_gam_gaussian((SELECT zs FROM weak_joint_inputs),(SELECT ys FROM weak_joint_inputs),['x','z'],[8,6],[[-0.1,0.6],[0.4,1.2],[1.2,-0.2]],['x','z']);
 SELECT IF(tests[2].term='z' AND abs(tests[2].p-0.1780932892)<1e-5 AND abs(points[2].se-0.04503719179)<1e-6,
  'Joint weak term OK',error('joint weak term')) FROM weak_joint;
+CREATE TEMP TABLE inp AS WITH obs AS (SELECT i,i/96.0 AS x,(i*37%97)/97.0 AS z,sin(1.3*i) AS a,
+ ['A','B','C'][1+i%3] AS arm,['M','F'][1+i%2] AS sex FROM range(1,97)t(i))
+SELECT list([x::VARCHAR,z::VARCHAR,arm,a::VARCHAR,sex] ORDER BY i) AS xs,list(1+(i%5)*0.4 ORDER BY i) AS ws,
+ list(sin(7*x)+1*0.6*cos(5*z)+0.14*sin(i*1.87)+0.1*cos(0.61*i)+0.4*a
+ +0.02*((arm='B')::INT-0.4*(arm='C')::INT)+0.03*(sex='M')::INT ORDER BY i) AS ys FROM obs;
+CREATE TEMP TABLE fac AS FROM ml_stat_infer_factor_gam_gaussian((SELECT xs FROM inp),(SELECT ys FROM inp),
+ ['x','z','arm','a','sex'],[8,6],[NULL,NULL,'C',NULL,'F'],[['-0.1','0.6','B','0','M'],['0.4','1.2','C','1','F'],['1.2','-0.2','A','-1','M']],['x','z','arm','a','sex'],(SELECT ws FROM inp));
+-- mgcv summary(gam(y ~ s(x,k=8)+s(z,k=6)+arm+a+sex,weights=w)) pTerms.table
+SELECT IF(ordinary_tests[1].term='arm' AND ordinary_tests[1].df=2 AND coefficients[1].reference_level='C'
+ AND abs(ordinary_tests[1].f-1.79623462854)<1e-6 AND abs(ordinary_tests[1].p-0.17247643554)<1e-6
+ AND abs(ordinary_tests[3].p-0.01221291983)<1e-6 AND abs(points[3].se-0.23702756351)<1e-6
+ AND tests[1].term='x','Factor tests OK',error('factor tests')) FROM fac;
+COPY fac TO '$out/factor.parquet' (FORMAT PARQUET);
+CREATE TEMP TABLE simple_input AS WITH obs AS (SELECT i,i/96.0 AS x,(i*37%97)/97.0 AS z,sin(1.3*i) AS a,
+ ['A','B','C'][1+i%3] AS arm,['M','F'][1+i%2] AS sex FROM range(1,97)t(i))
+SELECT list([x::VARCHAR,arm,a::VARCHAR,sex] ORDER BY i) AS xs,list(1+(i%5)*0.4 ORDER BY i) AS ws,
+ list(sin(7*x)+0*0.6*cos(5*z)+0.14*sin(i*1.87)+0.1*cos(0.61*i)+0.4*a
+ +0.02*((arm='B')::INT-0.4*(arm='C')::INT)+0.03*(sex='M')::INT ORDER BY i) AS ys FROM obs;
+CREATE TEMP TABLE simple_factor AS FROM ml_stat_infer_factor_gam_gaussian((SELECT xs FROM simple_input),(SELECT ys FROM simple_input),
+ ['x','arm','a','sex'],[8],[NULL,'A',NULL,'F'],[['-0.1','B','0','M'],['0.4','C','1','F'],['1.2','A','-1','M']],['x','arm','a','sex']);
+SELECT IF(abs(ordinary_tests[1].p-0.33738304524)<1e-6,'Single factor OK',error('single factor')) FROM simple_factor;
 COPY joint TO '$out/joint.parquet' (FORMAT PARQUET);
 CREATE TEMP TABLE inputs AS SELECT list(x ORDER BY i) AS xs,list(sin(7*x)+0.22*cos(i*2.1)+0.15*sin(i*0.7) ORDER BY i) AS ys FROM (SELECT i,i/64.0 AS x FROM range(1,65) t(i));
 CREATE TEMP TABLE report AS FROM ml_stat_summary_gam_gaussian((SELECT xs FROM inputs),(SELECT ys FROM inputs));
@@ -127,6 +148,9 @@ SELECT IF(count(*)=7 AND countif(abs(fit-expected)<1e-6)=7
 (5,-0.834009678067033),
 (6,0.639010001328885),
 (7,2.61192819466938)) ref(row_id,expected) USING(row_id);"
+replay -c "CREATE TEMP TABLE fac AS FROM '$out/factor.parquet';
+SELECT IF(count(*)=3 AND countif(abs(fit-[-1.03714696446,1.32863321602,2.93454631589][row_id])<1e-6)=3,
+ 'Factor replay OK',error('factor replay')) FROM ml_stat_score_factor_gam_gaussian((SELECT model FROM fac),[['-0.1','0.6','B','0','M'],['0.4','1.2','C','1','F'],['1.2','-0.2','A','-1','M']],['x','z','arm','a','sex']);"
 reject() {
  if replay -c "$2" >"$out/error" 2>&1; then exit 1; fi
  grep -F "$1" "$out/error" >/dev/null || { cat "$out/error"; exit 1; }
@@ -138,3 +162,6 @@ reject 'invalid covariate rows' "FROM ml_stat_score_adjusted_gam_gaussian((SELEC
 reject 'invalid covariate rows' "FROM ml_stat_score_adjusted_gam_gaussian((SELECT model FROM '$out/adjusted.parquet'),[1],[[NULL,1]],['a','b']);"
 reject 'column order' "FROM ml_stat_score_additive_gam_gaussian((SELECT model FROM '$out/joint.parquet'),[[1,2,3]],['z','x','a']);"
 reject 'invalid additive rows' "FROM ml_stat_score_additive_gam_gaussian((SELECT model FROM '$out/joint.parquet'),[[1,NULL,3]],['x','z','a']);"
+reject 'unobserved reference' "FROM ml_stat_learn_design(['arm'],['C'],[['A'],['B']]);"
+reject 'complete training rows' "FROM ml_stat_learn_design(['arm'],['A'],[['A'],[NULL]]);"
+reject 'unknown level' "FROM ml_stat_score_factor_gam_gaussian((SELECT model FROM '$out/factor.parquet'),[['-0.1','0.6','D','0','M'],['0.4','1.2','C','1','F'],['1.2','-0.2','A','-1','M']],['x','z','arm','a','sex']);"

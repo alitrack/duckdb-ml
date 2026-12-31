@@ -102,3 +102,36 @@ SELECT (r->>'n')::BIGINT AS n,(r->>'edf')::DOUBLE AS edf,(r->>'gcv')::DOUBLE AS 
  (r->>'scale_est')::DOUBLE AS scale_est,(r->>'residual_df')::DOUBLE AS residual_df,
  (r->'tests')::STRUCT(term VARCHAR,edf DOUBLE,ref_df DOUBLE,f_low DOUBLE,f_high DOUBLE,p DOUBLE)[] AS tests,
  (r->'points')::STRUCT(estimate DOUBLE,se DOUBLE,lower DOUBLE,upper DOUBLE)[] AS points FROM fitted;
+
+CREATE OR REPLACE TEMP MACRO ml_stat_infer_factor_gam_gaussian(rows0,y0,names0,dims0,refs0,newrows0,newnames0,weights0 := NULL) AS TABLE
+WITH training AS MATERIALIZED (
+ FROM ml_stat_learn_design(names0,refs0,rows0)
+), prediction AS MATERIALIZED (
+ FROM ml_stat_apply_design((SELECT dictionary FROM training),newnames0,newrows0)
+), fitted AS MATERIALIZED (
+ SELECT t.dictionary,t.term_map,ml_gam_gaussian(json_object('rows',t.features,'names',t.columns,
+ 'smooths',dims0,'y',y0,'weights',weights0,
+ 'groups',list_transform(t.term_map[len(dims0)+1:],lambda item:item.lhs.variable_name),
+ 'evaluate',json_object('rows',v.features,'names',v.columns))::VARCHAR)::JSON AS r
+ FROM training t,prediction v WHERE CASE
+ WHEN dims0 IS NULL OR len(dims0) NOT BETWEEN 1 AND 6 OR len(dims0)>=len(t.dictionary.inputs)
+ OR list_count(t.dictionary.levels[1:len(dims0)])<>len(dims0)
+ OR len(list_filter(t.dictionary.levels[1:len(dims0)],lambda lv:len(lv)>0))>0
+ OR len(list_filter(t.dictionary.levels,lambda lv:len(lv)>0))=0
+ THEN error('gam: require numeric smooths followed by at least one factor')
+ WHEN len(v.excluded_ids)>0 THEN error('gam: incomplete factor evaluation rows') ELSE true END
+), decoded AS MATERIALIZED (
+ SELECT dictionary,term_map,(r->>'n')::BIGINT AS n,(r->>'edf')::DOUBLE AS edf,(r->>'gcv')::DOUBLE AS gcv,
+ (r->'smooth_edf')::DOUBLE[] AS smooth_edf,(r->'model')::STRUCT(kind VARCHAR,names VARCHAR[],intercept DOUBLE,
+ terms STRUCT(kind VARCHAR,origin DOUBLE,span DOUBLE,knots DOUBLE[],weights DOUBLE[],intercept DOUBLE,linear DOUBLE)[],
+ coefficients DOUBLE[]) AS fit_model,(r->>'scale_est')::DOUBLE AS scale_est,(r->>'residual_df')::DOUBLE AS residual_df,
+ (r->'tests')::STRUCT(term VARCHAR,edf DOUBLE,ref_df DOUBLE,f_low DOUBLE,f_high DOUBLE,p DOUBLE)[] AS smooth_tests,
+ coalesce((r->'ordinary_tests')::STRUCT(term VARCHAR,df BIGINT,f DOUBLE,p DOUBLE)[],
+ error('gam: factor tests require a current build')) AS ordinary_tests,
+ (r->'points')::STRUCT(estimate DOUBLE,se DOUBLE,lower DOUBLE,upper DOUBLE)[] AS points FROM fitted
+)
+SELECT n,edf,gcv,smooth_edf,scale_est,residual_df,struct_pack(dictionary:=dictionary,fit:=fit_model) AS model,
+ list_transform(smooth_tests,lambda s,j:struct_update(s,term:=dictionary.inputs[j])) AS tests,
+ ordinary_tests,list_transform(term_map[len(smooth_edf)+1:],lambda item,j:
+ struct_pack(term:=item.lhs.variable_name,category:=item.lhs.category,reference_level:=item.lhs.reference_level,
+ estimate:=fit_model.coefficients[j])) AS coefficients,points FROM decoded;

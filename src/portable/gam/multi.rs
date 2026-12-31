@@ -10,6 +10,7 @@ pub(super) struct Request {
     y: Vec<f64>,
     weights: Option<Vec<f64>>,
     evaluate: Option<Grid>,
+    groups: Option<Vec<String>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,6 +122,46 @@ impl System {
         Err("gam: joint GCV did not converge".into())
     }
 }
+// Group ordinary design columns by their original variable. Both coefficients
+// and covariance are in the same scaled coordinates, so the Wald form is invariant.
+fn wald(
+    beta: &VecD<f64>,
+    inverse: &Mat<f64>,
+    q: usize,
+    groups: &[String],
+    scale: f64,
+    rdf: f64,
+) -> Res<Vec<serde_json::Value>> {
+    use statrs::distribution::{ContinuousCDF, FisherSnedecor};
+    let mut tests = Vec::new();
+    for (i, name) in groups.iter().enumerate() {
+        if groups[..i].contains(name) {
+            continue;
+        }
+        let ix: Vec<_> = groups
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| *v == name)
+            .map(|(j, _)| 1 + q + j)
+            .collect();
+        let df = ix.len();
+        let b = beta.select_rows(&ix);
+        let cov = inverse.select_rows(&ix).select_columns(&ix);
+        let chol = cov
+            .cholesky()
+            .ok_or("gam: singular ordinary term covariance")?;
+        let f = b.dot(&chol.solve(&b)) / scale / df as f64;
+        if !f.is_finite() || f < 0. {
+            return Err("gam: unstable ordinary term statistic".into());
+        }
+        let p = FisherSnedecor::new(df as f64, rdf)?.sf(f);
+        if !p.is_finite() {
+            return Err("gam: invalid ordinary term probability".into());
+        }
+        tests.push(json!({"term":name,"df":df,"f":f,"p":p}));
+    }
+    Ok(tests)
+}
 pub(super) fn fit(req: Request) -> Res<String> {
     let Request {
         rows,
@@ -129,11 +170,13 @@ pub(super) fn fit(req: Request) -> Res<String> {
         y,
         weights,
         evaluate,
+        groups,
     } = req;
     let n = y.len();
     let q = smooths.len();
     let p = names.len();
-    if !(2..=6).contains(&q)
+    if !(1..=6).contains(&q)
+        || (q == 1 && groups.is_none())
         || p < q
         || p > q + 32
         || smooths.iter().any(|k| !(3..=64).contains(k))
@@ -149,6 +192,17 @@ pub(super) fn fit(req: Request) -> Res<String> {
         || y.iter().any(|v| !v.is_finite())
     {
         return Err("gam: invalid joint rows, names or smooth dimensions".into());
+    }
+    if let Some(labels) = &groups {
+        if evaluate.is_none()
+            || labels.is_empty()
+            || labels.len() != p - q
+            || labels.iter().any(|s| s.trim().is_empty())
+        {
+            return Err(
+                "gam: expected one group per ordinary column and an evaluation grid".into(),
+            );
+        }
     }
     if let Some(grid) = &evaluate {
         if grid.names != names
@@ -323,6 +377,10 @@ pub(super) fn fit(req: Request) -> Res<String> {
             }
             points.push(super::bounds(center + v.dot(&fit.beta), variance.sqrt())?);
         }
+        if let Some(labels) = groups {
+            report["ordinary_tests"] =
+                wald(&fit.beta, &fit.inverse, q, &labels, scale, rdf)?.into();
+        }
         report["tests"] = tests.into();
         report["points"] = points.into();
         report["scale_est"] = scale.into();
@@ -334,6 +392,18 @@ pub(super) fn fit(req: Request) -> Res<String> {
 #[cfg(test)]
 mod multi_tests {
     use super::super::gam_gaussian;
+    #[test]
+    fn grouped_wald() {
+        let beta = super::VecD::from_vec(vec![0., 0., 1., 2.]);
+        let mut cov = super::Mat::identity(4, 4);
+        cov[(2, 3)] = 0.5;
+        cov[(3, 2)] = 0.5;
+        let tests = super::wald(&beta, &cov, 1, &["arm".into(), "arm".into()], 1., 30.).unwrap();
+        assert_eq!(tests.len(), 1);
+        assert_eq!(tests[0]["df"], 2);
+        assert!((tests[0]["f"].as_f64().unwrap() - 2.).abs() < 1e-12);
+        assert!((tests[0]["p"].as_f64().unwrap() - (30f64 / 34.).powi(15)).abs() < 1e-12);
+    }
     #[test]
     fn joint_fit() {
         let rows: Vec<_> = (1..=96)

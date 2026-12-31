@@ -46,7 +46,7 @@ checked AS MATERIALIZED (
  SELECT * FROM args WHERE CASE WHEN m.kind IS DISTINCT FROM 'gaussian-additive-v1'
  OR m.names IS NULL OR m.names IS DISTINCT FROM labels OR list_unique(labels)<>len(labels)
  OR len(list_filter(labels,lambda s:trim(s)=''))>0 OR m.intercept IS NULL OR NOT isfinite(m.intercept)
- OR m.terms IS NULL OR len(m.terms) NOT BETWEEN 2 AND 6 OR list_count(m.terms)<>len(m.terms)
+ OR m.terms IS NULL OR len(m.terms) NOT BETWEEN 1 AND 6 OR list_count(m.terms)<>len(m.terms)
  OR m.coefficients IS NULL OR len(m.coefficients)>32 OR len(m.coefficients)+len(m.terms)<>len(labels)
  OR len(list_filter(m.coefficients,lambda v:v IS NULL OR NOT isfinite(v)))>0
  THEN error('gam: invalid additive model or column order')
@@ -63,3 +63,11 @@ checked AS MATERIALIZED (
  SELECT row_id,total+m.intercept+list_inner_product(zs[row_id][len(m.terms)+1:],m.coefficients) AS prediction FROM sums,checked
 )
 SELECT row_id,IF(isfinite(prediction),prediction,error('gam: additive prediction overflow')) AS fit FROM predictions ORDER BY row_id;
+
+CREATE OR REPLACE TEMP MACRO ml_stat_score_factor_gam_gaussian(model0,rows0,names0) AS TABLE
+WITH saved AS MATERIALIZED (SELECT model0 AS artifact), encoded AS MATERIALIZED (
+ FROM ml_stat_apply_design((SELECT artifact.dictionary FROM saved),names0,rows0)
+)
+FROM ml_stat_score_additive_gam_gaussian((SELECT artifact.fit FROM saved),
+ (SELECT IF(len(excluded_ids)=0,features,error('gam: incomplete factor evaluation rows')) FROM encoded),
+ (SELECT columns FROM encoded));

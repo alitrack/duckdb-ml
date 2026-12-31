@@ -7,7 +7,7 @@ Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use C
 FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
 ```
 
-The example uses DuckDB regression aggregates. The 53 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+The example uses DuckDB regression aggregates. The 55 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
 
 ```sql
 LOAD '/absolute/path/to/ml.duckdb_extension';
@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 28 macros. The complete set has 63 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 29 macros. The complete set has 66 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -236,3 +236,29 @@ Pass 1 to 4096 finite evaluation rows and the exact training column names in ord
 `tests` follows the smooth input order. Each row tests the entire centered term, including its linear trend, conditional on all other terms. `edf` describes the fitted term. `ref_df` is the test reference rank. For fractional rank, `f_low` and `f_high` are the two possible F statistics under eigenvector sign changes. Use `p`, the average of the two tail probabilities. These are approximate tests conditional on the selected penalties. Very small probabilities can round to zero.
 
 `points` follows evaluation row order. Each `estimate` is a fitted mean. Its `se` includes covariance across smooths and ordinary terms. `lower` and `upper` give pointwise normal 95% limits for the mean, excluding observation noise and smoothing parameter uncertainty. Save the complete report to keep these results. The model alone supports mean replay on new rows. New intervals require a fresh inference call.
+
+## Gaussian GAMs with categorical main effects
+
+`ml_stat_learn_design(names, refs, rows)` learns a treatment dictionary on complete training rows.
+Give one reference per factor and NULL for each numeric variable. Each factor needs at least two
+observed levels. The reference comes first, followed by sorted remaining labels. Use VARCHAR rows
+for mixed data. Missing values, unseen labels and reordered columns are rejected by the GAM interface.
+
+`ml_stat_infer_factor_gam_gaussian(rows,y,names,dims,refs,newrows,newnames,weights0 := NULL)`
+uses the first 1–6 numeric columns as smooths (one basis dimension each). Put at least one factor
+and any additional numeric main effects after them. Up to 32 expanded ordinary columns are supported.
+Use a current native build for inference. Save `model` with its dictionary for SQL-only scoring.
+
+```sql
+CREATE TEMP TABLE example_factor AS FROM ml_stat_infer_factor_gam_gaussian(
+  [['1','A'],['2','B'],['3','C'],['4','A'],['5','B'],['6','C'],['7','A'],['8','B'],['9','C']],
+  [1,3,2,5,7,4,6,9,8], ['x','arm'], [4], [NULL,'B'], [['3','A']], ['x','arm']);
+SELECT ordinary_tests, coefficients FROM example_factor;
+FROM ml_stat_score_factor_gam_gaussian((SELECT model FROM example_factor),[['3','A']],['x','arm']);
+```
+
+`coefficients` reports each contrast against the chosen reference and each numeric slope.
+`ordinary_tests` gives one conditional Wald F test per original ordinary variable using the joint
+covariance block and residual degrees of freedom. For a three-level factor the null sets both contrasts
+to zero. `tests` covers smooths and `points` gives pointwise mean intervals. All inference conditions
+on the selected penalties. Factor-specific curves and interactions are outside this interface.
