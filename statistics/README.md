@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 33 macros. The complete set has 70 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 34 macros. The complete set has 71 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -319,3 +319,34 @@ SELECT left_group,right_group,shape_test,unnest(differences) FROM delta_report;
   difference without evidence of different shapes.
 - `model` supports `ml_stat_score_by_gam_gaussian` for offline mean predictions. Subtract predictions
   at matching x values to replay the difference. Save the report to retain intervals and the test.
+
+## Simultaneous difference bands for all group pairs
+
+`ml_stat_bands_by_gam_gaussian(x,y,groups,grid,k0 := 10,weights0 := NULL)` fits a fixed,
+unpenalized thin plate basis with independent group offsets and slopes. Choose k before testing.
+For 2–6 groups, supply complete rows, a full-rank design, positive prior weights if used, and
+1–4096 finite grid values. With g groups, g k must be at most 64 and below the sample size.
+
+```sql
+CREATE TEMP TABLE comparisons AS FROM ml_stat_bands_by_gam_gaussian(
+  range(1,61),list_transform(range(1,61),lambda i:sin(i/6.0)+0.1*cos(i)),
+  repeat(['A','B','C'],20),[10,20,30,40,50],5);
+SELECT p.left_group,p.right_group,p.shape_test.holm,unnest(p.band) AS difference
+FROM comparisons,unnest(pairs) t(p);
+```
+
+Each unordered pair appears once in sorted label order. `band` reports the left minus right mean,
+including offsets, with its standard error and simultaneous lower and upper limits. The center
+comes from weighted least squares on the full basis and can differ from the GCV-smoothed pointwise
+contrast above. The band assumes independent Gaussian errors with variance inversely proportional
+to the weights and a correctly specified fixed basis. Check common data support before extrapolation.
+
+For m = g(g−1)/2 pairs the critical multiplier is `sqrt(k * qf(1 - 0.05/m, k, n - g*k))` in R notation.
+Scheffé covers every linear combination of a pair's k coefficient differences. Bonferroni across
+pairs gives at least 95% joint coverage for the entire family of curves under these assumptions.
+The grid only selects where to report the band. Save `pairs` for offline use.
+
+`shape_test` separately tests equal shapes with offsets free (k−1 restrictions). It returns the raw
+p-value and `holm`, `bonferroni` and `bh_fdr` across all m shape tests. Use Holm for family-wise
+error control. BH targets false discovery rate under independence or appropriate positive dependence,
+which shared groups need not satisfy. The tests and bands have separate error guarantees.

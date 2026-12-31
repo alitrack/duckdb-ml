@@ -210,3 +210,24 @@ SELECT pair[1] AS left_group,pair[2] AS right_group,(r->>'n')::BIGINT AS n,
  (r->'shape_test')::STRUCT(df1 BIGINT,df2 DOUBLE,f DOUBLE,p DOUBLE) AS shape_test,
  list_transform((r->'differences')::STRUCT(estimate DOUBLE,se DOUBLE,lower DOUBLE,upper DOUBLE)[],
  lambda d,i:struct_insert(d,x:=gx[i])) AS differences FROM fitted;
+
+-- One fixed-basis family. No penalized estimates are used as band centers.
+CREATE OR REPLACE TEMP MACRO ml_stat_bands_by_gam_gaussian(x0,y0,groups0,grid0,k0 := 10,weights0 := NULL) AS TABLE
+WITH supplied AS MATERIALIZED (
+ SELECT x0::DOUBLE[] AS xs,groups0::VARCHAR[] AS labels,grid0::DOUBLE[] AS gx
+), ordered AS MATERIALIZED (
+ SELECT *,list_sort(list_distinct(labels)) AS lv FROM supplied WHERE CASE
+ WHEN labels IS NULL OR xs IS NULL OR len(xs)<>len(labels) OR list_count(labels)<>len(labels)
+ OR list_unique(labels) NOT BETWEEN 2 AND 6 THEN error('gam: expected 2 to 6 observed groups and aligned labels')
+ WHEN gx IS NULL OR len(gx) NOT BETWEEN 1 AND 4096 OR list_count(gx)<>len(gx)
+ THEN error('gam: invalid band grid') ELSE true END
+), fitted AS MATERIALIZED (
+ SELECT ml_gam_gaussian(json_object('by_level',true,'all_bands',true,
+ 'names',lv,'smooths',repeat([k0],len(lv)),'rows',list_transform(xs,lambda v,i:[v,list_position(lv,labels[i])]),
+ 'y',y0,'weights',weights0,'evaluate',json_object('names',lv,'rows',list_transform(gx,lambda v:[v,1])))::VARCHAR)::JSON AS r
+ FROM ordered
+)
+SELECT (r->>'n')::BIGINT AS n,(r->>'critical')::DOUBLE AS critical,
+ (r->'pairs')::STRUCT(left_group VARCHAR,right_group VARCHAR,
+ shape_test STRUCT(df1 BIGINT,df2 DOUBLE,f DOUBLE,p DOUBLE,holm DOUBLE,bonferroni DOUBLE,bh_fdr DOUBLE),
+ band STRUCT(x DOUBLE,estimate DOUBLE,se DOUBLE,lower DOUBLE,upper DOUBLE)[])[] AS pairs FROM fitted;

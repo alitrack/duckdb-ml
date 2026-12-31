@@ -15,6 +15,8 @@ pub(super) struct Request {
     by_level: bool,
     #[serde(default)]
     compare_first_two: bool,
+    #[serde(default)]
+    all_bands: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -182,12 +184,13 @@ fn shape_test(
     scales: &VecD<f64>,
     vt: &Mat<f64>,
     singular: &VecD<f64>,
+    pair: [usize; 2],
 ) -> Res<serde_json::Value> {
     use statrs::distribution::{ContinuousCDF, FisherSnedecor};
     let df = sys.blocks[0].len() + 1;
     let residual = sys.n - scales.len() as f64;
     let mut c = Mat::zeros(df, scales.len());
-    for (j, sign) in [(0, 1.), (1, -1.)] {
+    for (j, sign) in [(pair[0], 1.), (pair[1], -1.)] {
         for (i, h) in std::iter::once(j + 1)
             .chain(sys.blocks[j].clone())
             .enumerate()
@@ -224,6 +227,7 @@ pub(super) fn fit(req: Request) -> Res<String> {
         mut groups,
         by_level,
         compare_first_two,
+        all_bands,
     } = req;
     let n = y.len();
     let q = smooths.len();
@@ -234,6 +238,9 @@ pub(super) fn fit(req: Request) -> Res<String> {
             return Err("gam: invalid by-level specification".into());
         }
         groups = Some(vec!["group".into(); q - 1]);
+    }
+    if all_bands && (!by_level || compare_first_two || smooths.iter().any(|v| *v != smooths[0])) {
+        return Err("gam: simultaneous bands require a common by-level basis".into());
     }
     if compare_first_two && (!by_level || smooths[0] != smooths[1]) {
         return Err("gam: comparison needs two group smooths with a common basis".into());
@@ -384,6 +391,91 @@ pub(super) fn fit(req: Request) -> Res<String> {
         rss,
         full,
     };
+    let design_row = |row: &[f64]| {
+        let mut v = VecD::zeros(cols);
+        v[0] = 1.;
+        for (j, b) in bases.iter().enumerate() {
+            let z = (row[if by_level { 0 } else { j }] - b.origin) / b.span;
+            v[j + 1] = z;
+            let h = &sys.blocks[j];
+            let basis = b.w.tr_mul(&super::radial_terms(&b.knots, z));
+            v.rows_mut(h.start, h.len()).copy_from(&basis);
+        }
+        for j in q..p {
+            v[j + 1] = if by_level {
+                u8::from(row[1] as usize == j - q + 2) as f64
+            } else {
+                row[j]
+            };
+        }
+        for j in 1..cols {
+            v[j] -= means[j];
+        }
+        if by_level {
+            for h in inactive(&sys.blocks, row[1] as usize) {
+                v[h] = 0.;
+            }
+        }
+        v.component_div_assign(&scales);
+        v
+    };
+    if all_bands {
+        use statrs::distribution::{ContinuousCDF, FisherSnedecor};
+        let grid = evaluate.as_ref().ok_or("gam: missing band grid")?;
+        if !rss.is_finite() || rss <= 1e-26 * target.norm_squared() {
+            return Err("gam: bands require positive full-basis residual variation".into());
+        }
+        let m = q * (q - 1) / 2;
+        let k = smooths[0] as f64;
+        let df = sys.n - cols as f64;
+        // For one pair all mean differences lie in the same k-dimensional
+        // contrast space (offset plus k-1 smooth coefficients).
+        let dist = FisherSnedecor::new(k, df)?;
+        let tail = 0.05 / m as f64;
+        let quantile = dist.inverse_cdf(1. - tail);
+        let critical = (k * quantile).sqrt();
+        if !critical.is_finite()
+            || critical <= 0.
+            || !(0.0..=1e-8).contains(&(dist.sf(quantile) - tail).abs())
+        {
+            return Err("gam: unstable simultaneous critical value".into());
+        }
+        let vt = sv.v_t.as_ref().ok_or("gam: missing singular vectors")?;
+        let rows: Vec<Vec<_>> = grid
+            .rows
+            .iter()
+            .map(|row| {
+                (1..=q)
+                    .map(|level| design_row(&[row[0], level as f64]))
+                    .collect()
+            })
+            .collect();
+        let mut pairs = Vec::with_capacity(m);
+        for a in 0..q {
+            for b in a + 1..q {
+                let test = shape_test(&sys, &scales, vt, &sv.singular_values, [a, b])?;
+                let mut band = Vec::with_capacity(grid.rows.len());
+                for (row, levels) in grid.rows.iter().zip(&rows) {
+                    let x = row[0];
+                    let delta = &levels[a] - &levels[b];
+                    let estimate = delta.dot(&sys.full);
+                    let se = (sys.rss / df).sqrt()
+                        * (vt * &delta).component_div(&sv.singular_values).norm();
+                    let lower = estimate - critical * se;
+                    let upper = estimate + critical * se;
+                    if !lower.is_finite() || !upper.is_finite() {
+                        return Err("gam: simultaneous band overflow".into());
+                    }
+                    band.push(
+                        json!({"x":x,"estimate":estimate,"se":se,"lower":lower,"upper":upper}),
+                    );
+                }
+                pairs.push(json!({"left_group":names[a],"right_group":names[b],"shape_test":test,"band":band}));
+            }
+        }
+        super::super::binary::comparison::adjust(&mut pairs, "shape_test");
+        return Ok(json!({"n":n,"critical":critical,"pairs":pairs}).to_string());
+    }
     let fit = sys.optimize()?;
     let beta = fit.beta.component_div(&scales);
     let intercept = center + beta[0] - (q..p).map(|j| beta[j + 1] * means[j + 1]).sum::<f64>();
@@ -440,34 +532,6 @@ pub(super) fn fit(req: Request) -> Res<String> {
         // Use unweighted new rows with training centering and scaling. The
         // full quadratic form includes intercept and between-term covariance.
         let mut points = Vec::with_capacity(grid.rows.len());
-        let design_row = |row: &[f64]| {
-            let mut v = VecD::zeros(cols);
-            v[0] = 1.;
-            for (j, b) in bases.iter().enumerate() {
-                let z = (row[if by_level { 0 } else { j }] - b.origin) / b.span;
-                v[j + 1] = z;
-                let h = &sys.blocks[j];
-                let basis = b.w.tr_mul(&super::radial_terms(&b.knots, z));
-                v.rows_mut(h.start, h.len()).copy_from(&basis);
-            }
-            for j in q..p {
-                v[j + 1] = if by_level {
-                    u8::from(row[1] as usize == j - q + 2) as f64
-                } else {
-                    row[j]
-                };
-            }
-            for j in 1..cols {
-                v[j] -= means[j];
-            }
-            if by_level {
-                for h in inactive(&sys.blocks, row[1] as usize) {
-                    v[h] = 0.;
-                }
-            }
-            v.component_div_assign(&scales);
-            v
-        };
         let interval = |v: &VecD<f64>, offset: f64| -> Res<serde_json::Value> {
             let variance = scale * v.dot(&(&fit.inverse * v));
             if !variance.is_finite() || variance < 0. {
@@ -490,6 +554,7 @@ pub(super) fn fit(req: Request) -> Res<String> {
                 &scales,
                 sv.v_t.as_ref().ok_or("gam: missing singular vectors")?,
                 &sv.singular_values,
+                [0, 1],
             )?;
             report["differences"] = differences.into();
         }
@@ -518,6 +583,16 @@ mod multi_tests {
         let r: serde_json::Value = serde_json::from_str(&fit(&v).unwrap()).unwrap();
         assert!(r["shape_test"]["p"].as_f64().unwrap() > 0.99999);
         assert!((r["differences"][0]["estimate"].as_f64().unwrap() + 2.).abs() < 1e-6);
+        let mut all = v.clone();
+        all["compare_first_two"] = false.into();
+        all["all_bands"] = true.into();
+        let bands: serde_json::Value = serde_json::from_str(&fit(&all).unwrap()).unwrap();
+        let pair = &bands["pairs"][0];
+        assert_eq!(pair["shape_test"]["p"], pair["shape_test"]["holm"]);
+        assert!((pair["band"][0]["estimate"].as_f64().unwrap() + 2.).abs() < 1e-9);
+        assert!(pair["band"][0]["upper"].as_f64().unwrap() < 0.);
+        all["smooths"][1] = 4.into();
+        assert!(fit(&all).is_err());
         v["smooths"][1] = 4.into();
         assert!(fit(&v).is_err());
         v["smooths"][1] = 5.into();

@@ -125,7 +125,7 @@ fn mcnemar(y: &[f64], a: &[f64], b: &[f64], t: f64) -> Res<Value> {
     Ok(json!({"left_only_correct":left,"right_only_correct":right,"p":p,"threshold":t}))
 }
 // Keep every planned pair in the family, including unavailable tests (p=1 internally).
-fn adjust(rows: &mut [Value], key: &str) {
+pub(in crate::portable) fn adjust(rows: &mut [Value], key: &str) {
     let m = rows.len();
     let mut order: Vec<_> = (0..m)
         .map(|i| (rows[i][key]["p"].as_f64().unwrap_or(1.), i))

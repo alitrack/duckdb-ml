@@ -85,6 +85,19 @@ CREATE TEMP TABLE contrast_alt AS FROM ml_stat_contrast_by_gam_gaussian(
  (SELECT xs FROM obs),(SELECT ys FROM obs),(SELECT labels FROM obs),'C','B',[-0.1,0.4,1.2],6,(SELECT ws FROM obs));
 SELECT IF(abs(shape_test.p/3.6759766669e-11-1)<1e-5 AND abs(differences[2].lower-0.010126532)<1e-6,
  'Shape signal OK',error('shape signal')) FROM contrast_alt;
+-- R weighted lm on the common mgcv basis, qf and p.adjust over all three pairs.
+CREATE TEMP TABLE bands AS FROM ml_stat_bands_by_gam_gaussian((SELECT xs FROM obs),(SELECT ys FROM obs),
+ (SELECT labels FROM obs),[-0.1,0.4,1.2],6,(SELECT ws FROM obs));
+SELECT IF(len(pairs)=3 AND abs(critical-4.05046947955937)<1e-8
+ AND pairs[3].left_group='B' AND pairs[3].right_group='C'
+ AND abs(pairs[1].shape_test.holm/9.0168339784e-42-1)<1e-6
+ AND abs(pairs[1].shape_test.bh_fdr/6.7626254838e-42-1)<1e-6
+ AND abs(pairs[3].shape_test.bonferroni/1.10279300007e-10-1)<1e-6
+ AND abs(pairs[3].band[2].estimate+0.11483029929)<1e-7 AND abs(pairs[3].band[2].lower+0.36272875107)<1e-7
+ AND abs(pairs[3].band[2].upper-0.13306815249)<1e-7,'Simultaneous OK',error('bands')) FROM bands;
+SELECT IF(abs(critical-(SELECT critical FROM bands))<1e-10 AND len(pairs[1].band)=1,
+ 'Grid invariant OK',error('critical changes with grid')) FROM ml_stat_bands_by_gam_gaussian(
+ (SELECT xs FROM obs),(SELECT ys FROM obs),(SELECT labels FROM obs),[0.4],6,(SELECT ws FROM obs));
 COPY curves TO '$out/by.parquet' (FORMAT PARQUET);
 CREATE TEMP TABLE interact_obs AS WITH d AS (SELECT i,i/120.0 AS x,cos(1.13*i) AS a,['A','B','C'][1+i%3] AS arm FROM range(1,121)t(i))
 SELECT list(x ORDER BY i) AS xs,list(arm ORDER BY i) AS labels,list([x::VARCHAR,arm,a::VARCHAR] ORDER BY i) AS rows_x,
@@ -220,3 +233,6 @@ for pair in "'A','A'" "'A','Z'"; do
     -c "FROM ml_stat_contrast_by_gam_gaussian([1,2],[1,2],['A','B'],$pair,[1],4);" > "$out/error" 2>&1; then exit 1; fi
  grep -F 'two distinct observed groups' "$out/error" >/dev/null
 done
+if cli -unsigned -cmd "LOAD '$ML_EXTENSION'" -cmd '.read core.sql' -cmd '.read fit.sql' \
+ -c "FROM ml_stat_bands_by_gam_gaussian([1,2],[1,2],['A','B'],[]);" > "$out/error" 2>&1; then exit 1; fi
+grep -F 'invalid band grid' "$out/error" >/dev/null
