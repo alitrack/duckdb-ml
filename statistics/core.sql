@@ -20,3 +20,4 @@
 .read methods/ns.sql
 .read methods/bs.sql
 .read methods/poly.sql
+.read methods/power.sql

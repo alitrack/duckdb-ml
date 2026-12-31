@@ -7,7 +7,7 @@ Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use C
 FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
 ```
 
-The example uses DuckDB regression aggregates. The 49 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+The example uses DuckDB regression aggregates. The 50 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
 
 ```sql
 LOAD '/absolute/path/to/ml.duckdb_extension';
@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 20 macros. The complete set has 51 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 20 macros. The complete set has 52 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -109,3 +109,13 @@ FROM ml_stat_poly_basis('x',(SELECT spec FROM transform_params),[1,3,6,NULL]);
 For one numeric variable, fit on the complete training rows in stable order. Choose a positive integer degree (default 1) below the number of distinct values. Repeated observations contribute separately. The transform uses a scaled three-term recurrence with unit-length columns and a positive leading coefficient, following the convention of R `stats::poly` with `raw=FALSE`. Use a separate intercept. The native `polynomial_regression` trainer expands raw powers.
 
 Save `spec` with the model and dictionary. Apply it unchanged to training rows and new data using the same variable name. Scoring preserves NULL rows. Both stages reject nonfinite inputs. Training checks orthogonality to tolerance `1e-9` and can reject ill-conditioned samples. Start with low degrees. Training stores the preceding columns for checks and the work grows quadratically with degree. Extrapolation can be unstable. The [OLS example](tests/poly.sh) scores in a separate process. The last-column test in the OLS report covers only the highest degree.
+
+## Explicit powers
+
+```sql
+FROM ml_stat_power_basis('x', [-1,0.5,2], [1,4,9]);
+```
+
+For `I(x^2)` pass `[2]`. The example requests three separate columns in order, corresponding to `I(x^(-1))`, `I(x^0.5)` and `I(x^2)`. Pass distinct finite numeric exponents and finite or NULL values. DuckDB computes each power in double precision. A zero exponent returns one even for NULL, following R. Omit that constant when fitting with an intercept. Other exponents propagate NULL. A negative base with a fractional power, zero with a negative power, and overflow raise an error for the batch.
+
+Use `ml_stat_formula` only for display. Supply numeric exponents directly and save the returned `exponents` with the dictionary and fitted model. Use the same variable name and column order when scoring. See the [OLS replay test](tests/power.sh). The reported last-column test applies only to the final power.
