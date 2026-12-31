@@ -19,3 +19,4 @@
 .read methods/formula.sql
 .read methods/ns.sql
 .read methods/bs.sql
+.read methods/poly.sql
