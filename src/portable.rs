@@ -271,6 +271,24 @@ macro_rules! scalar {
         }
     };
 }
+mod concordance;
+use concordance::concordance;
+scalar!(Concordance, 1, concordance);
+mod fine_gray;
+use fine_gray::fine_gray;
+scalar!(FineGray, 1, fine_gray);
+mod gray;
+use gray::gray_test;
+scalar!(GrayTest, 1, gray_test);
+mod logrank;
+use logrank::logrank;
+scalar!(LogRank, 1, logrank);
+mod survival;
+use survival::{km_summary, cox_summary};
+scalar!(KmSummary, 1, km_summary);
+scalar!(CoxSummary, 1, cox_summary);
+use survival::cox_zph;
+scalar!(CoxZph, 1, cox_zph);
 scalar!(Export, 1, export);
 scalar!(Coefficients, 1, coefficients);
 scalar!(Probability, 2, probabilities);

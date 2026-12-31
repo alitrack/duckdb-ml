@@ -1,6 +1,6 @@
 //! Unpenalized binary logistic inference. Separate from the predictive trainer.
 use super::{
-    design::{design, Design},
+    design::{logit_design, Design},
     unified::Fit,
     Res,
 };
@@ -49,7 +49,7 @@ fn check_overlap(x: &DMatrix<f64>, r: &DVector<f64>) -> Res<()> {
     Ok(())
 }
 
-fn summarize(d: Design, limit: usize) -> Res<Fit> {
+fn summarize(d: Design, limit: usize, cov: bool) -> Res<Fit> {
     let Design {
         columns,
         rules,
@@ -165,7 +165,7 @@ fn summarize(d: Design, limit: usize) -> Res<Fit> {
                 return Err("invalid likelihood ratio test".into());
             }
             let fitted = eta.map(|v| 1. / (1. + (-v).exp()));
-            let report = json!({
+            let mut report = json!({
                 "n": n, "events": events as usize, "df_model": p, "df_residual": n-k,
                 "coefficients": coefficients, "confidence": 0.95, "iterations": iteration, "converged": true,
                 "log_likelihood": -current, "null_log_likelihood": -null_loss,
@@ -174,6 +174,14 @@ fn summarize(d: Design, limit: usize) -> Res<Fit> {
                 "mcfadden_r_squared": lr/(2.*null_loss), "lr_chi2": lr, "lr_p_value": lr_p,
                 "fitted": fitted.as_slice(), "columns": columns, "rules": rules, "missing_cells": missing
             });
+            if cov {
+                let slopes = factors.rows(1, p);
+                let v = slopes * slopes.transpose();
+                if !v.iter().all(|a| a.is_finite()) {
+                    return Err(UNSTABLE.into());
+                }
+                report["slope_cov"] = json!(v.as_slice());
+            }
             return Ok(Fit {
                 report,
                 columns,
@@ -208,16 +216,87 @@ pub(in crate::portable) fn logit_summary(json: &str, _: &str) -> Res<String> {
 }
 
 pub(super) fn fit_logit(json: &str) -> Res<Fit> {
-    summarize(design(json, "logistic_regression")?, 80)
+    let (d, width, cov) = logit_design(json)?;
+    let Some(k) = width else {
+        return summarize(d, 80, cov);
+    };
+    let keep = d.x.ncols().checked_sub(k).ok_or("invalid block")?;
+    // Slice the validated, normalized design so both fits use identical rows.
+    let reduced = if keep == 0 {
+        None
+    } else {
+        let prefix = Design {
+            columns: d.columns[..keep].to_vec(),
+            rules: Vec::new(), // no reduced artifact is exported
+            missing: 0,        // private reduced report is discarded
+            terms: d.terms[..keep].to_vec(),
+            y: d.y.clone(),
+            x: d.x.columns(0, keep).into_owned(),
+            means: d.means.rows(0, keep).into_owned(),
+            scales: d.scales.rows(0, keep).into_owned(),
+        };
+        Some(
+            summarize(prefix, 80, false)?.report["log_likelihood"]
+                .as_f64()
+                .ok_or(UNSTABLE)?,
+        )
+    };
+    let mut fit = summarize(d, 80, cov)?;
+    let base = reduced.unwrap_or(fit.report["null_log_likelihood"].as_f64().ok_or(UNSTABLE)?);
+    let delta = 2. * (fit.report["log_likelihood"].as_f64().ok_or(UNSTABLE)? - base);
+    if !delta.is_finite() || delta < -1e-10 * (1. + base.abs()) {
+        return Err(UNSTABLE.into());
+    }
+    let chisq = delta.max(0.);
+    let p = chi2_sf(chisq, k);
+    if !(0.0..=1.).contains(&p) {
+        return Err(UNSTABLE.into());
+    }
+    fit.report["lr_test"] = json!({"df":k,"reduced_loglik":base,"chisq":chisq,"p":p});
+    Ok(fit)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn block() -> Res<()> {
+        let mut req = json!({"columns":["a","b"],"rows":[[0,0],[0,0],[1,0],[1,0],[0,1],[0,1],[1,1],[1,1]],"target":[0,1,0,1,1,1,0,0]});
+        let original = fit_logit(&req.to_string())?.report;
+        assert!(original.get("lr_test").is_none());
+        assert!(original.get("slope_cov").is_none());
+        req["slope_cov"] = json!(true);
+        req["lr_last"] = json!(1);
+        let r = fit_logit(&req.to_string())?.report;
+        assert_eq!(r["coefficients"], original["coefficients"]);
+        let v = r["slope_cov"].as_array().unwrap();
+        assert_eq!(v.len(), 4);
+        assert_eq!(v[1], v[2]);
+        for j in 0..2 {
+            assert!(
+                (v[3 * j].as_f64().unwrap()
+                    - r["coefficients"][j + 1]["std_error"]
+                        .as_f64()
+                        .unwrap()
+                        .powi(2))
+                .abs()
+                    < 1e-10
+            );
+        }
+        assert!((r["lr_test"]["reduced_loglik"].as_f64().unwrap() + 4.49868115695).abs() < 1e-8);
+        req["lr_last"] = json!(2);
+        let r = fit_logit(&req.to_string())?.report;
+        assert_eq!(r["lr_test"]["p"], original["lr_p_value"]);
+        for bad in [json!(0), json!(3), json!(null), json!(1.5)] {
+            req["lr_last"] = bad;
+            assert!(fit_logit(&req.to_string()).is_err());
+        }
+        Ok(())
+    }
+    #[test]
     fn odds_and_limit() -> Res<()> {
         let raw = r#"{"columns":["x"],"rows":[[0],[0],[0],[0],[1],[1],[1],[1]],"target":[0,0,0,1,0,1,1,1]}"#;
-        assert!(summarize(design(raw, "logistic_regression")?, 1)
+        assert!(summarize(logit_design(raw)?.0, 1, false)
             .err()
             .expect("one iteration must fail")
             .to_string()

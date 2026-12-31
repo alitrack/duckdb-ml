@@ -6,7 +6,7 @@ cargo_version: "0.4.0"
 duckdb_target: "v1.5.4"
 
 counts:
-  functions: 60
+  functions: 67
   algorithms: 35
   trainer_variants: 35
 
@@ -20,16 +20,22 @@ sql_functions:
   - ml_cochran_q
   - ml_coefficients
   - ml_compare
+  - ml_concordance
+  - ml_cox_summary
   - ml_cox_train
+  - ml_cox_zph
   - ml_cross_validate
   - ml_deploy
   - ml_embed
   - ml_embed_sentence
   - ml_explain_mixed
   - ml_export_model
+  - ml_fine_gray
   - ml_fit_summary
+  - ml_gray_test
   - ml_iv_2sls
   - ml_ivw
+  - ml_km_summary
   - ml_km_train
   - ml_leiden
   - ml_list_models
@@ -38,6 +44,7 @@ sql_functions:
   - ml_load_sentence
   - ml_load_xgboost
   - ml_logit_summary
+  - ml_logrank
   - ml_metrics
   - ml_mr_egger
   - ml_mr_leave_one_out
@@ -147,4 +154,4 @@ algorithms:
     variant: XGBoostRegression
   - name: xgboost_regressor
     variant: XGBoostRegressor
-# pack_sha256: 0125121c308b638f
+# pack_sha256: 5b1ac5e724a3964c

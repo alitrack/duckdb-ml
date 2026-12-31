@@ -13,6 +13,12 @@ struct Request {
     categorical: Vec<String>,
     numeric_fill: Option<Numeric>,
     category_fill: Option<Category>,
+    #[serde(default, deserialize_with = "lr_width")]
+    lr_last: Option<usize>,
+    #[serde(default, deserialize_with = "lr_width")]
+    f_last: Option<usize>,
+    #[serde(default)]
+    slope_cov: bool,
 }
 
 // Center differences from an observed value first, to retain small variations.
@@ -38,8 +44,43 @@ pub(super) struct Design {
     pub means: DVector<f64>,
     pub scales: DVector<f64>,
 }
-pub(super) fn design(json: &str, algo: &str) -> Res<Design> {
+pub(super) fn ols_design(json: &str) -> Res<(Design, Option<usize>)> {
     let r: Request = serde_json::from_str(json)?;
+    if r.slope_cov {
+        return Err("slope_cov requires logistic or Cox summary".into());
+    }
+    if r.lr_last.is_some() {
+        return Err("lr_last requires logistic summary".into());
+    }
+    let width = r.f_last;
+    if let Some(k) = width {
+        if k == 0 || k > r.columns.len() || !r.categorical.is_empty() {
+            return Err("f_last requires 1..p trailing numeric design columns".into());
+        }
+    }
+    Ok((prepare_design(r, "linear_regression")?, width))
+}
+
+fn lr_width<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
+    usize::deserialize(d).map(Some)
+}
+
+pub(super) fn logit_design(json: &str) -> Res<(Design, Option<usize>, bool)> {
+    let r: Request = serde_json::from_str(json)?;
+    if r.f_last.is_some() {
+        return Err("f_last requires OLS".into());
+    }
+    let width = r.lr_last;
+    if let Some(k) = width {
+        if k == 0 || k > r.columns.len() || !r.categorical.is_empty() {
+            return Err("lr_last requires 1..p trailing numeric design columns".into());
+        }
+    }
+    let cov = r.slope_cov;
+    Ok((prepare_design(r, "logistic_regression")?, width, cov))
+}
+
+fn prepare_design(r: Request, algo: &str) -> Res<Design> {
     let n = r.rows.len();
     if n != r.target.len() {
         return Err("target length mismatch".into());

@@ -950,6 +950,7 @@ dependencies = [
  "bincode",
  "duckdb",
  "env_logger",
+ "fenwick",
  "linfa",
  "linfa-clustering",
  "linfa-svm",
@@ -961,6 +962,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "so-linalg",
+ "so-survival",
  "statrs",
  "thiserror 2.0.18",
  "tokenizers",
@@ -1043,6 +1046,12 @@ name = "fastrand"
 version = "2.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f1f227452a390804cdb637b74a86990f2a7d7ba4b7d5693aac9b4dd6defd8d6"
+
+[[package]]
+name = "fenwick"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8da8259e81fd417a39d43d803d72458fcfac27206470d303e85be455e3361030"
 
 [[package]]
 name = "filetime"
@@ -1540,6 +1549,8 @@ checksum = "d466e9454f08e4a911e14806c24e16fba1b4c121d1ea474396f396069cf949d9"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -1724,6 +1735,74 @@ name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
+name = "linearspan"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "455807e5f21b31c5e9925a46b9dbdb6908cc8f3a7930e4de135ca4883504ef01"
+dependencies = [
+ "linearspan-blas",
+ "linearspan-core",
+ "linearspan-dense",
+ "linearspan-fft",
+ "linearspan-sparse",
+ "linearspan-vml",
+]
+
+[[package]]
+name = "linearspan-blas"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "31a6d96a84aea32abc8b5d08de0384294dca5f1e70e6306be69381260d2f3ca5"
+dependencies = [
+ "linearspan-core",
+]
+
+[[package]]
+name = "linearspan-core"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "754e122e9219c4020f1a69942e5ac6cac712d85c1c18cc3a40425b4bbfe1ff06"
+dependencies = [
+ "rayon",
+ "serde",
+]
+
+[[package]]
+name = "linearspan-dense"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c96b09562244aa61a46194da57086733960a0e12f39d8e7c3efd30e1ef2827b"
+dependencies = [
+ "linearspan-blas",
+ "linearspan-core",
+]
+
+[[package]]
+name = "linearspan-fft"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c302d4bfa97d8c62617d7e0389015e0d078666a483ba789cf623aa6d0d317d18"
+dependencies = [
+ "linearspan-core",
+]
+
+[[package]]
+name = "linearspan-sparse"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0969aa3ca53f3d260f53e501187cd4715dcb62514990394a043f7471fe99a0d4"
+dependencies = [
+ "linearspan-blas",
+ "linearspan-core",
+]
+
+[[package]]
+name = "linearspan-vml"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb0c4503ec122e84d13ec9c4752b01f3a1f1cb024c20dcf52bffee3e56d82bd2"
 
 [[package]]
 name = "linfa"
@@ -3019,6 +3098,117 @@ name = "smallvec"
 version = "1.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
+
+[[package]]
+name = "so-autodiff"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3de0c91cc56328fc73ce67afa040c7893451901599c3475d425d3cb4e13d563b"
+dependencies = [
+ "so-core",
+ "so-linalg",
+ "so-special",
+]
+
+[[package]]
+name = "so-core"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee2035226afd93784b13c96b1021183d2accbb4e4adde18ccb9035783c05d18a"
+dependencies = [
+ "indexmap",
+ "serde",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "so-dist"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa4c5983a009ccb669337b554b0c5eee13ed2a0badaa27ff1cce2ecd7c44ed9b"
+dependencies = [
+ "serde",
+ "so-autodiff",
+ "so-core",
+ "so-linalg",
+ "so-special",
+]
+
+[[package]]
+name = "so-formula"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23268aeed6d97735ae7c3211dcb12da6a21290e4d2ffa34b386123abd1b1a385"
+dependencies = [
+ "indexmap",
+ "serde",
+ "so-autodiff",
+ "so-core",
+ "so-linalg",
+]
+
+[[package]]
+name = "so-infer"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "878e24da9c03f6daaaac6c102a4de656b8959f07008c9d67aec8d2637437fff0"
+dependencies = [
+ "indexmap",
+ "serde",
+ "so-autodiff",
+ "so-core",
+ "so-dist",
+ "so-formula",
+ "so-linalg",
+ "so-special",
+]
+
+[[package]]
+name = "so-linalg"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c94af9d8d199e2d2c9f5244c56fe3c3a66166033e60d12307fad68c8aab30ae3"
+dependencies = [
+ "linearspan",
+ "so-core",
+]
+
+[[package]]
+name = "so-optim"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90d068533d5d9a4748a72cac58af51d631dc11b9bb7bd0d31c9ac093a1eff363"
+dependencies = [
+ "serde",
+ "so-core",
+ "so-linalg",
+]
+
+[[package]]
+name = "so-special"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e96a694faa0e802621c232b0d68be037ace67240136b5844cc0b3ab64a888bf"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "so-survival"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4404a3a4752a4df8012db1916bc687ed1cef426118c31246786e0f7cc2a64d63"
+dependencies = [
+ "serde",
+ "so-autodiff",
+ "so-core",
+ "so-dist",
+ "so-formula",
+ "so-infer",
+ "so-linalg",
+ "so-optim",
+ "so-special",
+]
 
 [[package]]
 name = "socket2"

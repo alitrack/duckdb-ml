@@ -51,7 +51,7 @@ SELECT ml_assoc_rules(
 | **Kernel** | `svm` (classification), `svr` (ε-SVR regression: linear/rbf/poly/sigmoid kernels, hand-written working-set SMO) |
 | **Trees** | `decision_tree`, `random_forest` (regression), `tree_classifier` (binary CART), `rf_classifier` (Gini splits, majority vote; string labels auto-encoded), `adaboost` (SAMME weighted stump ensemble) |
 | **Generalized Linear** | `logistic_regression` (binary), `multilogistic` (softmax multi-class), `ordinal` (cumulative-logit ordered multi-class) |
-| **Survival** | `cox` (proportional hazards, via `ml_cox_train`), `kaplan_meier` (product-limit curve, via `ml_km_train`; predict = median survival) |
+| **Survival** | `cox` (proportional hazards, via `ml_cox_train`), `kaplan_meier` (product-limit curve, via `ml_km_train`; legacy prediction falls back to the last event or zero if 50% is unreached) |
 | **Data Aug** | `ml_smote(x_json, y_json, k, dup_ratio)` — deterministic minority oversampling (JSON out) |
 | **Ensemble** | `ml_voting(models_json, features_json, mode)` — hard majority / mean over registered models |
 | **Time Series** | `arima` (ARIMA(p,d,q) forecasting) |
@@ -450,6 +450,19 @@ For B and A the predicted event probabilities are approximately 0.75 and 0.25.
 
 ## Binary logistic inference (v0.4.0)
 
+Set `"slope_cov":true` in `ml_logit_summary` or `ml_cox_summary` to include
+`slope_cov`, the full p by p covariance of the original-scale slopes in column-major
+order, excluding the logistic intercept. Use coefficient order, excluding the intercept,
+for contrasts. The default omits this quadratic output. It works with `lr_last`.
+
+For numeric designs, optional `lr_last` (integer 1 through p) in the logistic
+request tests the final k columns jointly. `lr_test` gives `df`, `chisq`,
+`p` and `reduced_loglik` from the same observations. The reduced fit retains
+all preceding columns and the intercept. For k=p it uses the intercept alone.
+Pre-encode factors and put the complete block last. Raw `categorical` inputs
+are incompatible with this option. The existing `lr_p_value` compares the
+whole model with the intercept alone.
+
 `ml_logit_summary(request_json)` fits an unpenalized Bernoulli model with an
 intercept and a logit link. Supply independent observations with both numeric
 outcomes 0 and 1. `fitted` gives the probability of 1 in input order. This query
@@ -487,6 +500,14 @@ be unreliable for small samples or sparse events.
   trainer. It does not attach inference to saved weights or change existing models.
 
 ## OLS influence and prediction intervals (v0.4.0)
+
+For pre-encoded numeric OLS, optional `f_last` (integer 1 through p) tests
+all final k slopes jointly, conditional on earlier columns and the intercept.
+`report.f_test` contains `statistic`, `df1`, `df2` and `p`. `critical_95` is the
+two-sided 95% Student t multiplier for the full residual degrees of freedom.
+The test uses classical homoskedastic covariance from the same SVD as the fit.
+Use the last k design columns for a complete factor or interaction. Do not
+combine this option with raw `categorical` declarations.
 
 Use `ml_ols_diagnostics(request_json)` for one OLS fit with the same inputs as
 `ml_ols_summary`. Save `interval_model` separately to score future rows in another
@@ -866,7 +887,7 @@ Hyperparameters: `lr` (default 0.1), `max_epochs` (default 800).
 ## Cox Proportional Hazards (cox)
 
 Survival regression (MADlib `cox_prop_hazards` counterpart), hand-rolled
-partial likelihood with Breslow tie handling — no new deps. Training needs
+partial likelihood with Breslow or Efron tie handling. Training needs
 three arrays (time, event, features), so it has its own entry point:
 
 ```sql
@@ -881,7 +902,48 @@ SELECT ml_predict_batch_value('m', '[[1.0],[2.0],[0.5]]');
 
 Predictions are hazard ratios exp(w·x) relative to the baseline (x = 0).
 Hyperparameters: `lr` (default 0.05), `max_epochs` (default 2000).
-Coefficients can be inspected via `ml_get_model_metadata('m')`.
+Recalculate models with tied event or censoring times trained before the grouped Breslow fix. Earlier versions could depend on row order.
+
+### Right-censored survival reports (source build)
+
+```sql
+SELECT ml_km_summary('{"time":[1,1,2,3],"event":[1,0,0,1]}');
+-- Fine-Gray regression with so-survival 0.8.1 and cmprsk-compatible censoring correction.
+-- Requires Rust >=1.97 to build. Positive times, 0=censored, positive integer causes,
+-- one pooled censoring distribution, fixed numeric predictors, no intercept or penalty.
+-- Terms include sHR, robust SE, two-sided Wald p and 95% sHR limits.
+-- At each target event time in baseline_times, the cumulative subhazard is
+-- centered_subhazard[i] * exp((x - center) dot beta). followup is the maximum observed time.
+SELECT ml_fine_gray('{"time":[1,1,1,2,2,2,3,3,4,4,5,6],"event":[1,0,3,3,1,0,1,3,0,1,3,1],"target":1,"x":[[0,1],[1,2],[0,-1],[1,0],[1,-1],[1,1],[0,0],[0,1],[1,0],[1,2],[0,0],[0,-1]]}');
+-- Gray K-sample tests by cause, unstratified rho=0. Use nonnegative times,
+-- integer event codes (0 censored, 1..2147483647 for 1..64 causes), 2..64 groups.
+-- Independent subjects enter at baseline. Singular/unstable results have null statistics and p-values.
+SELECT ml_gray_test('{"time":[0,1,1,2,3,3,1,2,3,4],"event":[1,1,2,0,0,2,0,1,0,0],"group":["A","A","A","A","A","A","B","B","B","B"]}');
+-- Harrell C and IJ standard error for independent, right-censored rows.
+-- Higher scores indicate earlier events by default. Use direction=survival for longer survival.
+-- Exact time ties. With no comparable pairs c_index and se are null.
+SELECT ml_concordance('{"time":[1,1,1,2,2,3],"event":[1,1,0,1,0,0],"score":[3,3,2,1,1,2]}');
+SELECT ml_cox_summary('{"time":[1,1,1,2,2,3,3,4,4,5,5,6],"event":[1,1,0,1,1,1,0,1,1,1,0,1],"x":[[0],[1],[0],[1],[1],[0],[1],[0],[0],[1],[0],[0]],"ties":"efron"}');
+-- One Breslow fit plus PH tests and event-level diagnostics
+SELECT ml_cox_zph('{"time":[1,1,2,2,3,3,4,4],"event":[1,1,1,0,1,1,1,0],"x":[[1],[0],[0],[1],[1],[0],[0],[1]]}');
+SELECT ml_cox_summary('{"time":[1,1,1,1],"event":[1,1,1,0],"x":[[1],[1],[0],[0]]}');
+```
+
+These JSON reports fit each non-null input independently. They do not read or update named models. Align arrays by a common unique row key. Use 1 for events and 0 for censoring. Times must be nonnegative for KM and positive for Cox. Ties use exact equality.
+
+* KM returns `curve` at every observed time with risk counts before removal, events, censored counts, survival, Greenwood SE and pointwise log-scale 95% limits. SE and limits are null at zero survival. `first_at_half` is the first crossing of 0.5 (within four machine epsilons), null if unreached. Run separately per stratum.
+* Add `"lr_last":3` to `ml_cox_summary` to jointly test the last three numeric columns. The integer must be between one and the design width. `lr_test` returns `df`, `reduced_loglik`, `chisq` and the upper-tail `p`. The reduced model refits the leading columns on the same rows with the same tie method. Testing every column uses the zero-coefficient likelihood. Both fits must succeed. Without this option the report is unchanged.
+* `ml_cox_summary` and `ml_cox_zph` use Newton steps. Set `"ties":"efron"` in either JSON request or in the final parameters object for `ml_cox_train`. Omitting `ties` selects `breslow`. The trainer accepts `lr`, `max_epochs` and `ties` and rejects malformed JSON and unknown keys. It uses gradient ascent with an iteration budget and can differ from the Newton fit. Efron discounts only tied deaths, keeping same-time censors at full weight. PH diagnostics use the average expected covariate across the tied steps for each death. `terms` gives one-based column, beta, model-based SE, unit HR, Wald 95% HR limits and two-sided p. Use 1–256 finite numeric predictors, fewer than observations, with no intercept. Singular or nonconverging fits raise errors. Scale predictors sensibly. No weights, time-varying covariates, baseline curve or exact conditional likelihood. See [Breslow checks](test/sql/survival.sql) and [Efron checks](test/sql/cox_efron.sql).
+
+### Comparing survival curves (source build)
+
+```sql
+SELECT ml_logrank('{"time":[1,1,1,2],"event":[1,1,0,0],"group":["a","a","b","b"]}');
+```
+
+Pass aligned arrays of finite nonnegative times, 0/1 event indicators and nonblank string labels for 2–64 groups. Use the same unique ordering key for each array. The default `rho` of 0 gives the ordinary log-rank test. Set `rho` to 1 for the Peto–Peto test, weighted by pooled KM survival just before each event time. Exact ties share the risk set including same-time censors. No strata, delayed entry or case weights.
+
+`groups` contains labels in lexical order, sample sizes and (possibly weighted) observed and expected events. `covariance` uses that order on both axes. `chisq`, `df` and `p` describe the overall asymptotic test. Every group must participate in an informative risk set. Undefined comparisons raise an error. For pairwise tests, subset to each pair before calling the function and adjust the resulting family of p-values separately. [Regression example](test/sql/logrank.sql).
 
 ## ARIMA Time Series (arima)
 

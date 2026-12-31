@@ -94,6 +94,13 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     con.register_scalar_function::<cross_validate::CrossValidateFn>("ml_cross_validate")?;
     con.register_scalar_function::<scalar::CoxTrainFn>("ml_cox_train")?;
     con.register_scalar_function::<scalar::KmTrainFn>("ml_km_train")?;
+    con.register_scalar_function::<portable::FineGray>("ml_fine_gray")?;
+    con.register_scalar_function::<portable::GrayTest>("ml_gray_test")?;
+    con.register_scalar_function::<portable::LogRank>("ml_logrank")?;
+    con.register_scalar_function::<portable::KmSummary>("ml_km_summary")?;
+    con.register_scalar_function::<portable::CoxSummary>("ml_cox_summary")?;
+    con.register_scalar_function::<portable::Concordance>("ml_concordance")?;
+    con.register_scalar_function::<portable::CoxZph>("ml_cox_zph")?;
     con.register_scalar_function::<scalar::SmoteFn>("ml_smote")?;
     con.register_scalar_function::<scalar::VotingFn>("ml_voting")?;
 

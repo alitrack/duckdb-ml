@@ -427,11 +427,22 @@ pub fn cox_train_and_register(
     if x.is_empty() || time.is_empty() {
         return Err("Training data is empty".into());
     }
-    let params: HashMap<String, f64> = serde_json::from_str(params_json).unwrap_or_default();
-    let lr = params.get("lr").copied().unwrap_or(0.05);
-    let max_epochs = params.get("max_epochs").copied().unwrap_or(2000.0) as usize;
-
-    let m = cox::train(&x, &time, &event, lr, max_epochs)
+    #[derive(Default, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Params {
+        lr: Option<f64>,
+        max_epochs: Option<f64>,
+        #[serde(default)]
+        ties: cox::Ties,
+    }
+    let params: Params = if params_json.trim().is_empty() {
+        Params::default()
+    } else {
+        serde_json::from_str(params_json)?
+    };
+    let lr = params.lr.unwrap_or(0.05);
+    let max_epochs = params.max_epochs.unwrap_or(2000.) as usize;
+    let m = cox::train_with_ties(&x, &time, &event, lr, max_epochs, params.ties)
         .map_err(|e| -> Box<dyn Error> { format!("cox: {e}").into() })?;
     global_registry().insert(model_name.to_string(), Arc::new(CoxMlModel::new(m)));
     Ok(model_name.to_string())
@@ -455,6 +466,7 @@ pub fn km_train_and_register(
     if time.is_empty() {
         return Err("Training data is empty".into());
     }
+    km::validate(&time, &event)?;
     let result = km::train(&time, &event);
     global_registry().insert(model_name.to_string(), Arc::new(KmMlModel::new(&result)));
     Ok(model_name.to_string())

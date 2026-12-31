@@ -17,45 +17,81 @@ pub struct KmResult {
     pub events: usize,
 }
 
-/// Product-limit estimate from (time, event) pairs.
+#[derive(serde::Serialize)]
+pub struct Step {
+    pub time: f64,
+    pub risk: usize,
+    pub events: usize,
+    pub censored: usize,
+    pub survival: f64,
+    pub se: Option<f64>,
+    pub lower: Option<f64>,
+    pub upper: Option<f64>,
+}
+
+pub fn validate(time: &[f64], event: &[f64]) -> Result<(), String> {
+    if time.is_empty()
+        || time.len() != event.len()
+        || time.iter().any(|&t| !t.is_finite() || t < 0.)
+        || event.iter().any(|&e| e != 0. && e != 1.)
+    {
+        return Err("expected equal nonempty arrays of nonnegative times and 0/1 events".into());
+    }
+    Ok(())
+}
+
+/// Input validated by SQL callers. Include censor-only times for risk tables.
+pub fn curve(time: &[f64], event: &[f64]) -> Vec<Step> {
+    let mut rows: Vec<_> = time.iter().copied().zip(event.iter().copied()).collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = Vec::new();
+    let mut risk = rows.len();
+    let mut s = 1.;
+    let mut green: f64 = 0.;
+    for group in rows.chunk_by(|a, b| a.0 == b.0) {
+        let d = group.iter().filter(|r| r.1 == 1.).count();
+        s *= (risk - d) as f64 / risk as f64;
+        let (se, lower, upper) = if risk == d {
+            (None, None, None)
+        } else {
+            green += d as f64 / risk as f64 / (risk - d) as f64;
+            let h = 1.959963984540054 * green.sqrt();
+            (
+                Some(s * green.sqrt()),
+                Some(s * (-h).exp()),
+                Some((s * h.exp()).min(1.)),
+            )
+        };
+        out.push(Step {
+            time: group[0].0,
+            risk,
+            events: d,
+            censored: group.len() - d,
+            survival: s,
+            se,
+            lower,
+            upper,
+        });
+        risk -= group.len();
+    }
+    out
+}
+
 pub fn train(time: &[f64], event: &[f64]) -> KmResult {
-    assert_eq!(time.len(), event.len(), "time/event length mismatch");
-    assert!(!time.is_empty(), "empty survival data");
-
-    let n = time.len();
-    // unique event times ascending
-    let mut times: Vec<f64> = time
-        .iter()
-        .zip(event.iter())
-        .filter(|(_, &e)| e > 0.0)
-        .map(|(t, _)| *t)
-        .collect();
-    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    times.dedup();
-
-    let mut survival = Vec::with_capacity(times.len());
-    let mut s = 1.0f64;
-    let mut events_total = 0usize;
-    for &t in &times {
-        let n_at_risk: usize = time.iter().filter(|&&ti| ti >= t).count();
-        let d: usize = time
-            .iter()
-            .zip(event.iter())
-            .filter(|(ti, e)| **ti == t && **e > 0.0)
-            .count();
-        events_total += d;
-        if n_at_risk > 0 {
-            s *= 1.0 - d as f64 / n_at_risk as f64;
+    let mut r = KmResult {
+        times: vec![],
+        survival: vec![],
+        n: time.len(),
+        events: 0,
+    };
+    for row in curve(time, event) {
+        if row.events > 0 {
+            r.events += row.events;
+            r.times.push(row.time);
+            r.survival.push(row.survival);
         }
-        survival.push(s);
     }
-
-    KmResult {
-        times,
-        survival,
-        n,
-        events: events_total,
-    }
+    r
 }
 
 /// Median survival time: first t with S(t) <= 0.5 (NaN if never reached).

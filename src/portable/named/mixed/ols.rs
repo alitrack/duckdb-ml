@@ -1,6 +1,6 @@
 //! Classical OLS inference on raw units. No registry or saved-model mutations.
 use super::{
-    design::{center, design, Design},
+    design::{center, ols_design, Design},
     unified::Fit,
     Res,
 };
@@ -23,6 +23,7 @@ pub(super) fn solve(
     json: &str,
     detailed: bool,
 ) -> Res<(Fit, Option<super::diagnostics::Geometry>)> {
+    let (design, width) = ols_design(json)?;
     let Design {
         columns,
         rules,
@@ -32,7 +33,7 @@ pub(super) fn solve(
         x,
         means,
         scales,
-    } = design(json, "linear_regression")?;
+    } = design;
     let (n, p) = x.shape();
     let df = n - p - 1;
     let y_mean = center(&mut y)?;
@@ -140,6 +141,32 @@ pub(super) fn solve(
         "rules": rules,
         "missing_cells": missing
     });
+    if let Some(k) = width {
+        // For the last k normalized coefficients, Cov(b_tail)/sigma² = A Aᵀ
+        // where A contains the last k rows of V diag(1/s). Thin QR of Aᵀ
+        // yields RᵀR without forming a potentially ill-conditioned inverse.
+        let keep = p.checked_sub(k).ok_or("invalid OLS block")?;
+        let statistic = if keep == 0 {
+            f
+        } else {
+            let r = factors.rows(keep, k).transpose().qr().r();
+            let whitened = r
+                .transpose()
+                .solve_lower_triangular(&b.rows(keep, k))
+                .ok_or("singular OLS block")?;
+            (whitened.norm_squared() / k as f64) / (rss / df as f64)
+        };
+        let prob = beta_reg(
+            df as f64 / 2.,
+            k as f64 / 2.,
+            1. / (1. + statistic * k as f64 / df as f64),
+        );
+        if !statistic.is_finite() || !(0.0..=1.).contains(&prob) || !critical.is_finite() {
+            return Err("invalid OLS block inference".into());
+        }
+        report["f_test"] = json!({"df1":k,"df2":df,"statistic":statistic,"p":prob});
+        report["critical_95"] = json!(critical);
+    }
     let geometry = if detailed {
         // Reject offsets that would lose the training center when serialized.
         if means
@@ -195,6 +222,28 @@ mod tests {
             assert!((x[field].as_f64().unwrap() - want).abs() < 1e-11)
         }
         assert!((report["f_statistic"].as_f64().unwrap() - 49.).abs() < 1e-10);
+        Ok(())
+    }
+    #[test]
+    fn trailing_f() -> Res<()> {
+        let mut req = json!({"columns":["x","z"],"rows":[[1,1],[2,2],[3,0],[4,1],[5,2],[6,0],[7,1],[8,2]],"target":[2,4,3,7,6,7,9,12]});
+        let baseline = fit_ols(&req.to_string())?.report;
+        assert!(baseline.get("f_test").is_none());
+        req["f_last"] = json!(1);
+        let a = fit_ols(&req.to_string())?.report;
+        assert_eq!(a["coefficients"], baseline["coefficients"]);
+        // R anova(lm(y~x),lm(y~x+z))
+        for (field, expected) in [("statistic", 2.78829604130809), ("p", 0.155823271692686)] {
+            assert!((a["f_test"][field].as_f64().unwrap() - expected).abs() < 1e-10);
+        }
+        assert!((a["critical_95"].as_f64().unwrap() - 2.570581835636314).abs() < 1e-10);
+        req["f_last"] = json!(2);
+        let all = fit_ols(&req.to_string())?.report;
+        assert_eq!(all["f_test"]["p"], baseline["f_p_value"]);
+        for bad in [json!(null), json!(0), json!(1.5), json!(3)] {
+            req["f_last"] = bad;
+            assert!(fit_ols(&req.to_string()).is_err());
+        }
         Ok(())
     }
     #[test]
