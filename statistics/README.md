@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 22 macros. The complete set has 55 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 23 macros. The complete set has 56 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -133,8 +133,23 @@ FROM ml_stat_score_gam_gaussian((SELECT model FROM smooth), [0,2.5,7]);
 
 `ml_stat_summary_gam_gaussian` calls `ml_stat_fit_gam_gaussian` once and keeps the same model. The original fit interface still returns `n`, `k`, `edf`, `gcv` and `model`. The summary adds the smooth EDF (`edf - 1`), residual degrees of freedom (`n - edf`) and residual variance (`scale_est = gcv * (n - edf) / n`). Adjusted R² compares the residual variance with the sample variance of the response. Deviance explained is `1 - RSS / TSS` as a fraction. Both ratios are NULL for a constant response. These diagnostics describe the training sample. They do not test the significance of the smooth.
 
-This fits an intercept and one unweighted `s(x, bs='tp', k=...)` with Gaussian errors, identity link and second-derivative penalty. Pass aligned finite `x` and `y` lists. The native equivalent is `ml_gam_gaussian` with one JSON string containing `x`, `y` and optional `k` (default 10). Only these fields are supported. Select 3 to 64 basis functions, at most the number of distinct inputs and strictly below the row count. The dense eigensolver supports up to 512 distinct inputs and 20,000 rows. Larger or numerically deficient designs raise errors.
+This fits an intercept and one unweighted `s(x, bs='tp', k=...)` with Gaussian errors, identity link and second-derivative penalty. Pass aligned finite `x` and `y` lists. The native equivalent is `ml_gam_gaussian` with one JSON string containing `x`, `y` and optional `k` (default 10). The optional `at` grid requests inference. Select 3 to 64 basis functions, at most the number of distinct inputs and strictly below the row count. The dense eigensolver supports up to 512 distinct inputs and 20,000 rows. Larger or numerically deficient designs raise errors.
 
-The solver retains the largest absolute cubic-kernel eigenvalues, removes the constant and linear constraints from the penalized part and minimizes generalized cross-validation by a log grid and local refinement including both limiting fits. `edf` includes the intercept. Numerically affine responses use the unpenalized line. The search may select a different minimum from other optimizers. Only point predictions are supported. No weights, multiple smooths, REML, confidence bands or other families are implemented here.
+The solver retains the largest absolute cubic-kernel eigenvalues, removes the constant and linear constraints from the penalized part and minimizes generalized cross-validation by a log grid and local refinement including both limiting fits. `edf` includes the intercept. Numerically affine responses use the unpenalized line. The search may select a different minimum from other optimizers. Weights, multiple smooths, REML and other families are outside this interface.
+
+### Gaussian smooth inference
+
+```sql
+CREATE TEMP TABLE inference AS FROM ml_stat_infer_gam_gaussian(
+ [0,1,2,3,4,5,6,7], [0.1,1,1.3,1,0.2,-0.6,-1,-0.8], [0,2.5,7], 5);
+SELECT intercept,t,p,smooth_ref_df,smooth_p,basis_f,basis_p FROM inference;
+SELECT unnest(points,recursive := true) FROM inference;
+```
+
+Pass 1 to 4096 finite evaluation points to a current source build. This returns the fitted model and inference from one call. The parametric `intercept` is the response mean under the centered smooth. Its two-sided `t` test uses `n - edf` residual degrees of freedom. Its 95% interval uses a normal quantile. The model's internal radial intercept has a different meaning.
+
+`smooth_p` tests the whole centered smooth including its linear component. The reference rank is the trace of twice the smooth influence matrix minus its square. Fractional ranks use a sign-averaged weighted chi-square test with rounded residual degrees of freedom and numerical characteristic-function inversion. Treat very small probabilities as approximate, especially below 1e-8. `basis_f` and `basis_p` separately compare the unpenalized full basis to a constant with `df1 = k - 1` and `df2 = n - k`. This F statistic does not correspond to `smooth_p`. Both tests include the linear trend.
+
+Each point retains input order and reports the fitted mean, conditional Bayesian standard error and pointwise normal 95% limits with smoothing held fixed. These intervals exclude new observation noise and are not simultaneous bands. Store the points for offline use. The compact model alone replays point estimates only. Inference rejects numerically affine responses and effectively zero residual variation in the full basis. Use the fit interface for point estimates in those cases.
 
 Save the typed `model` with `COPY smooth TO 'smooth.parquet' (FORMAT PARQUET)`. In a new session load `core.sql`, restore `smooth` with `CREATE TEMP TABLE smooth AS FROM 'smooth.parquet'` and repeat the scoring query. Scoring uses SQL only, with linear continuation outside the observed range. See [the independent replay test](tests/gam.sh).

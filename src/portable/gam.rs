@@ -9,6 +9,7 @@ struct Input {
     x: Vec<f64>,
     y: Vec<f64>,
     k: Option<usize>,
+    at: Option<Vec<f64>>,
 }
 
 // Minimize GCV over a log grid and refine the best cell. Compare both limits.
@@ -51,7 +52,7 @@ fn choose(d: &VecD<f64>, z: &VecD<f64>, rss: f64, n: f64) -> (VecD<f64>, f64, f6
 }
 
 pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
-    let Input { x, y, k } = serde_json::from_str(s)?;
+    let Input { x, y, k, at } = serde_json::from_str(s)?;
     let n = x.len();
     let k = k.unwrap_or(10);
     if n != y.len()
@@ -158,7 +159,7 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
     let coef = vt.transpose() * h.component_mul(&z).component_div(&d);
     let linear = slope - slopes.dot(&coef);
     let intercept = ym - means.dot(&coef) - linear * xm;
-    let weights = w * coef;
+    let weights = &w * coef;
     if ![linear, intercept, edf, gcv]
         .iter()
         .chain(weights.iter())
@@ -166,11 +167,148 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
     {
         return Err("gam: nonfinite result".into());
     }
-    Ok(serde_json::json!({"n":n,"k":k,"edf":edf,"gcv":gcv,"model":{"kind":"gaussian-tp-v1","origin":origin,"span":span,"knots":knots,"weights":weights.as_slice(),"intercept":intercept,"linear":linear}}).to_string())
+    let mut out = serde_json::json!({"n":n,"k":k,"edf":edf,"gcv":gcv,"model":{"kind":"gaussian-tp-v1","origin":origin,"span":span,"knots":knots,"weights":weights.as_slice(),"intercept":intercept,"linear":linear}});
+    if let Some(grid) = at {
+        use statrs::distribution::{ContinuousCDF, FisherSnedecor, StudentsT};
+        if grid.is_empty() || grid.len() > 4096 {
+            return Err("gam: expected 1 to 4096 evaluation points".into());
+        }
+        let nf = n as f64;
+        let rdf = nf - edf;
+        let scale = gcv * (rdf / nf);
+        if affine || scale <= 0. || rss <= 1e-26 * variation {
+            return Err(
+                "gam: inference requires positive residual variation in the full basis".into(),
+            );
+        }
+        let se0 = (scale / nf).sqrt();
+        let t = ym / se0;
+        let p = 2. * StudentsT::new(0., 1., rdf)?.sf(t.abs());
+        // Nested least-squares comparison on the fixed basis before penalization.
+        let df1 = (k - 1) as f64;
+        let df2 = (n - k) as f64;
+        let f = ((slope * slope * xx + z.norm_squared()) / df1) / (rss / df2);
+        let fp = FisherSnedecor::new(df1, df2)?.sf(f);
+        let ref_df = (1. + 2. * h.sum() - h.norm_squared()).clamp(1., df1);
+        let mut scores = vec![slope * xx.sqrt() / scale.sqrt()];
+        scores.extend(
+            h.iter()
+                .zip(z.iter())
+                .map(|(s, y)| s.sqrt() * y / scale.sqrt()),
+        );
+        let smooth_p = smooth_test(&scores, ref_df, rdf)?;
+        let crit = 1.959963984540054;
+        let bounds = |mu: f64, se: f64| -> Res<serde_json::Value> {
+            let lo = mu - crit * se;
+            let hi = mu + crit * se;
+            if !lo.is_finite() || !hi.is_finite() {
+                return Err("gam: interval overflow".into());
+            }
+            Ok(serde_json::json!({"estimate":mu,"se":se,"lower":lo,"upper":hi}))
+        };
+        if ![t, p, f, fp].iter().all(|v| v.is_finite()) {
+            return Err("gam: nonfinite inference".into());
+        }
+        let mut points = Vec::with_capacity(grid.len());
+        for value in grid {
+            let u = (value - origin) / span;
+            let radial = VecD::from_iterator(
+                m,
+                knots.iter().map(|&a| {
+                    if u < 0. {
+                        a * a * (a - 3. * u)
+                    } else if u > 1. {
+                        (1. - a).powi(2) * (1. - a + 3. * (u - 1.))
+                    } else {
+                        (u - a).abs().powi(3)
+                    }
+                }),
+            );
+            let mu = intercept + linear * u + weights.dot(&radial);
+            // Conditional posterior covariance in the orthogonalized design.
+            let row = w.transpose() * radial - &means - &slopes * (u - xm);
+            let v = (&vt * row).component_div(&d);
+            let leverage = 1. / nf + (u - xm).powi(2) / xx + h.dot(&v.component_mul(&v));
+            let mut interval = bounds(mu, (scale * leverage).sqrt())?;
+            interval["x"] = value.into();
+            points.push(interval);
+        }
+        out["inference"] = serde_json::json!({"intercept":bounds(ym,se0)?,"t":t,"p":p,"smooth_p":smooth_p,"smooth_ref_df":ref_df,"basis_f":f,"basis_p":fp,"df1":df1,"df2":df2,"points":points});
+    }
+    Ok(out.to_string())
 }
+// Fractional-rank test for a centered smooth. Average the two orientations
+// of the last eigendirections, so eigenvector sign choices cannot change p.
+fn smooth_test(scores: &[f64], rank: f64, rdf: f64) -> Res<f64> {
+    use statrs::distribution::{ContinuousCDF, FisherSnedecor};
+    let k = rank.floor() as usize;
+    let nu = rank - k as f64;
+    if k == 0 || rank > scores.len() as f64 {
+        return Err("gam: invalid smooth rank".into());
+    }
+    let base = scores[..k].iter().map(|x| x * x).sum::<f64>();
+    if nu == 0. {
+        return Ok(FisherSnedecor::new(rank, rdf)?.sf(base / rank));
+    }
+    let extra = scores[k];
+    let center = base + nu * extra * extra;
+    let cross = (2. * nu * (1. - nu)).sqrt() * scores[k - 1] * extra;
+    let a = (1. + nu + (1. - nu * nu).sqrt()) / 2.;
+    let b = 1. + nu - a;
+    let df = rdf.round_ties_even().max(1.);
+    // Gil-Pelaez inversion at zero for the difference of independent
+    // weighted chi-squares. Log frequency absorbs the 1/t factor.
+    let tail = |d: f64, steps: usize| {
+        if d <= 0. {
+            return 1.;
+        }
+        let weights = [(1., (k - 1) as f64), (a, 1.), (b, 1.), (-d / df, df)];
+        let start = -36. - d.max(1.).ln();
+        let end = 36.;
+        let step = (end - start) / steps as f64;
+        let mut sum = 0.;
+        for i in 0..=steps {
+            let t = (start + i as f64 * step).exp();
+            let mut phase = 0.;
+            let mut decay = 0.;
+            for (w, mult) in weights {
+                // Characteristic function (1 - 2 i w t)^(-mult/2).
+                let u = 2. * w * t;
+                phase += 0.5 * mult * u.atan();
+                decay += mult * (u * u).ln_1p();
+            }
+            let factor = if i == 0 || i == steps {
+                1.
+            } else if i % 2 == 0 {
+                2.
+            } else {
+                4.
+            };
+            sum += factor * phase.sin() * (-0.25 * decay).exp();
+        }
+        0.5 + sum * step / (3. * std::f64::consts::PI)
+    };
+    let mut p = 0.;
+    for d in [center - cross, center + cross] {
+        let v = tail(d, 4096);
+        if !(0. - 1e-9..=1. + 1e-9).contains(&v) || (v - tail(d, 2048)).abs() > 1e-8 {
+            return Err("gam: smooth tail integration failed".into());
+        }
+        p += 0.5 * v.clamp(0., 1.);
+    }
+    Ok(p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn smooth_orientation() {
+        let p = smooth_test(&[1., 2., 0.5], 2.4, 30.).unwrap();
+        assert_eq!(p, smooth_test(&[1., -2., 0.5], 2.4, 30.).unwrap());
+        // mgcv 1.9-1 testStat(c(3,4,.5),diag(3),diag(c(9,4,1)),rank=2.4,res.df=30)
+        assert!((p - 0.1317061871777757).abs() < 1e-5);
+    }
     #[test]
     fn rejects_invalid() {
         for s in [
@@ -212,5 +350,16 @@ mod tests {
             "{fit}"
         );
         assert!((r["gcv"].as_f64().unwrap() - 0.043849197093).abs() < 1e-8);
+        assert!(r.get("inference").is_none());
+        let run =
+            |at: Vec<f64>| gam_gaussian(&serde_json::json!({"x":x,"y":y,"at":at}).to_string(), "");
+        assert!(run(vec![]).is_err());
+        assert!(run(vec![0.; 4097]).is_err());
+        let report: serde_json::Value = serde_json::from_str(&run(vec![0., 1.]).unwrap()).unwrap();
+        assert_eq!(r["model"], report["model"]);
+        let a = &report["inference"];
+        assert!((a["p"].as_f64().unwrap() - 0.1149693159054919).abs() < 1e-7);
+        assert!((a["basis_f"].as_f64().unwrap() - 80.69056192284667).abs() < 1e-6);
+        assert!((a["basis_p"].as_f64().unwrap() / 4.413970439910806e-28 - 1.).abs() < 1e-6);
     }
 }

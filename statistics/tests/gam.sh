@@ -16,6 +16,21 @@ SELECT IF(adjusted_r_squared IS NULL AND deviance_explained IS NULL AND scale_es
  'GAM constant OK',error('constant response')) FROM ml_stat_summary_gam_gaussian(range(6),repeat([3],6),4);
 SELECT IF(abs(adjusted_r_squared-1)<1e-12 AND abs(deviance_explained-1)<1e-12 AND scale_est<1e-20,
  'GAM affine OK',error('affine response')) FROM ml_stat_summary_gam_gaussian(range(6),range(6),4);
+CREATE TEMP TABLE inferred AS FROM ml_stat_infer_gam_gaussian((SELECT xs FROM inputs),(SELECT ys FROM inputs),[-0.2,0.43,1.3]);
+-- summary.gam, confint.default and predict.gam(se.fit=TRUE). Fixed basis F via lm on the lpmatrix.
+SELECT IF(i.model=r.model AND abs(i.intercept.estimate-0.03970467448070601)<1e-9
+ AND abs(i.intercept.lower+0.008917436161694346)<1e-7 AND abs(i.p-0.1149693159054919)<1e-7
+ AND abs(i.smooth_ref_df-6.655997525038467)<1e-5 AND i.smooth_p BETWEEN 0 AND 1e-8
+ AND abs(i.basis_f-80.69056192284667)<1e-5 AND abs(i.basis_p/4.413970439910806e-28-1)<1e-5
+ AND len(i.points)=3 AND abs(i.points[1].se-0.392334123099971)<1e-6
+ AND abs(i.points[2].se-0.0583191001338056)<1e-6 AND abs(i.points[3].se-0.508811228442845)<1e-6
+ AND abs(i.points[1].lower+1.57356346756909)<1e-6 AND abs(i.points[1].upper+0.0356419652049988)<1e-6,
+ 'GAM inference OK',error('gam inference')) FROM inferred i,report r;
+CREATE TEMP TABLE weak_signal AS SELECT list(x ORDER BY i) AS xs,
+ list(0.08*sin(7*x)+0.22*cos(i*2.1)+0.15*sin(i*0.7) ORDER BY i) AS ys
+ FROM (SELECT i,ceil(i/2.0)/32.0 AS x FROM range(1,65) t(i));
+SELECT IF(abs(smooth_p-0.1851788622948431)<1e-5,'GAM smooth OK',error('gam smooth'))
+ FROM ml_stat_infer_gam_gaussian((SELECT xs FROM weak_signal),(SELECT ys FROM weak_signal),[0.5]);
 COPY (FROM report) TO '$out/model.parquet' (FORMAT PARQUET);"
 replay() {
  cli -cmd 'SET autoinstall_known_extensions=false; SET autoload_known_extensions=false; LOAD parquet;' \

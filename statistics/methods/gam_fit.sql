@@ -20,3 +20,17 @@ SELECT * EXCLUDE(response_variance),
  1-scale_est/nullif(response_variance,0) AS adjusted_r_squared,
  1-(scale_est/nullif(response_variance,0))*(residual_df/(n-1)) AS deviance_explained
 FROM scaled_gam;
+
+-- Opt in to the larger report. One native call for all requested points.
+CREATE OR REPLACE TEMP MACRO ml_stat_infer_gam_gaussian(x0,y0,grid0,k0 := 10) AS TABLE
+WITH computed AS MATERIALIZED (
+ SELECT ml_gam_gaussian(json_object('x',x0,'y',y0,'k',k0,'at',grid0)::VARCHAR)::JSON AS r
+), parsed AS (
+ SELECT r, CASE WHEN (r->'inference') IS NULL THEN error('gam: missing inference, check grid and extension version')
+ ELSE (r->'inference')::STRUCT(intercept STRUCT(estimate DOUBLE,se DOUBLE,lower DOUBLE,upper DOUBLE),
+ t DOUBLE,p DOUBLE,smooth_p DOUBLE,smooth_ref_df DOUBLE,basis_f DOUBLE,basis_p DOUBLE,df1 DOUBLE,df2 DOUBLE,
+ points STRUCT(x DOUBLE,estimate DOUBLE,se DOUBLE,lower DOUBLE,upper DOUBLE)[]) END AS info FROM computed
+)
+SELECT (r->>'n')::BIGINT AS n,(r->>'k')::INT AS k,(r->>'edf')::DOUBLE AS edf,
+ (r->>'gcv')::DOUBLE AS gcv,(r->'model')::STRUCT(kind VARCHAR,origin DOUBLE,span DOUBLE,
+ knots DOUBLE[],weights DOUBLE[],intercept DOUBLE,linear DOUBLE) AS model,info.* FROM parsed;
