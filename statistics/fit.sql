@@ -1,0 +1,14 @@
+.read methods/km_grouped.sql
+.read methods/cox_screen.sql
+.read methods/cox_factor.sql
+.read methods/concordance.sql
+.read methods/gray.sql
+.read methods/subgroup.sql
+.read methods/cox_ph.sql
+.read methods/fine_gray.sql
+.read methods/cox_fit.sql
+.read methods/ols_fit.sql
+.read methods/logit_fit.sql
+.read methods/cox_validation.sql
+.read methods/rcs_fit.sql
+.read methods/cox_calibration.sql

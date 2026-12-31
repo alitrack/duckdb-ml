@@ -1,0 +1,67 @@
+# Statistical analysis with DuckDB
+
+Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use CLI `.read` commands in dependency order. In a client library execute the referenced files as SQL in that order on one connection. `LOAD ml` alone only registers native functions. Use a fresh connection or reserve the `ml_stat_` prefix for this suite. Reloading replaces temporary definitions in that namespace.
+
+```sql
+.read core.sql
+FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
+```
+
+The example uses DuckDB regression aggregates. The 40 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+
+```sql
+LOAD '/absolute/path/to/ml.duckdb_extension';
+.read fit.sql
+FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
+```
+
+The second loader adds 20 macros. The complete set has 45 entry points and 15 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+
+## Tests
+
+```sh
+ML_EXTENSION=/absolute/path/to/ml.duckdb_extension sh tests/suite.sh
+```
+
+The runner uses unsigned loading for this explicitly selected local build. Use only a binary you trust. Override `DUCKDB_BIN` to select the CLI. Set `BROWSER_TEST=1` to include the standalone [forest SVG renderer](methods/subgroup.md). The tests use synthetic inputs and fixed numerical references. They require no R or Python runtime. Test outputs stay under `artifacts/` or the system scratch directory.
+
+## Method guides
+
+[Subject bootstrap for validation and pointwise intervals](methods/bootstrap.md) · [Clinical impact curves from predicted risks](methods/clinical_impact.md) · [Cumulative incidence with competing risks](methods/competing_cif.md) · [Harrell concordance for right-censored outcomes](methods/concordance.md) · [Cox survival prediction](methods/cox.md) · [Bootstrap correction for a grouped Cox calibration curve](methods/cox_calibration.md) · [Cox regression for one categorical predictor](methods/cox_factor.md) · [Proportional hazards diagnostics](methods/cox_ph.md) · [Batch univariable Cox regression](methods/cox_screen.md) · [A reusable numeric design for regression](methods/design.md) · [Fine–Gray regression for a specified cause](methods/fine_gray.md) · [Binary logistic regression with a saved design](methods/logit.md) · [Multiple linear regression with independent interval prediction](methods/ols_design.md) · [Restricted cubic splines with fixed knots](methods/rcs.md) · [Restricted cubic spline dose-response curves](methods/rcs_curve.md) · [Subgroup estimates and interaction tests](methods/subgroup.md) · [Survival calibration at a fixed horizon](methods/survival_calibration.md) · [Decision curves at a fixed horizon](methods/survival_dca.md) · [Time-dependent discrimination and prediction error](methods/time_roc.md)
+
+## SQL reference
+
+| Source | Entry points |
+|---|---|
+| [bootstrap](methods/bootstrap.sql) | `ml_stat_bootstrap_rows` |
+| [clinical_impact](methods/clinical_impact.sql) | `ml_stat_survival_cic`, `ml_stat_binary_cic` |
+| [competing_cif](methods/competing_cif.sql) | `ml_stat_competing_cif`, `ml_stat_cif_points`, `ml_stat_cif_variance` |
+| [concordance](methods/concordance.sql) | `ml_stat_harrell_c` |
+| [cox_calibration](methods/cox_calibration.sql) | `ml_stat_cox_calibration_runs`, `ml_stat_calibrate_cox`, `ml_stat_cox_calibration_points` |
+| [cox_factor](methods/cox_factor.sql) | `ml_stat_cox_factor` |
+| [cox_fit](methods/cox_fit.sql) | `ml_stat_fit_cox` |
+| [cox_ph](methods/cox_ph.sql) | `ml_stat_cox_ph` |
+| [cox_ph_long](methods/cox_ph_long.sql) | `ml_stat_cox_ph_long` |
+| [cox_score](methods/cox_score.sql) | `ml_stat_score_cox` |
+| [cox_screen](methods/cox_screen.sql) | `ml_stat_cox_screen` |
+| [cox_validation](methods/cox_validation.sql) | `ml_stat_cox_bootstrap_runs`, `ml_stat_validate_cox` |
+| [curve_intervals](methods/curve_intervals.sql) | `ml_stat_bootstrap_dca`, `ml_stat_bootstrap_cic`, `ml_stat_bootstrap_calibration` |
+| [design](methods/design.sql) | `ml_stat_fit_design`, `ml_stat_apply_design` |
+| [fine_gray](methods/fine_gray.sql) | `ml_stat_fine_gray`, `ml_stat_fit_fine_gray` |
+| [fine_gray_score](methods/fine_gray_score.sql) | `ml_stat_score_fine_gray` |
+| [gray](methods/gray.sql) | `ml_stat_gray_test` |
+| [km_grouped](methods/km_grouped.sql) | `ml_stat_km_grouped` |
+| [logit_fit](methods/logit_fit.sql) | `ml_stat_fit_logit` |
+| [logit_score](methods/logit_score.sql) | `ml_stat_score_logit` |
+| [ols](methods/ols.sql) | `ml_stat_fit_simple`, `ml_stat_score_simple` |
+| [ols_fit](methods/ols_fit.sql) | `ml_stat_fit_ols` |
+| [ols_score](methods/ols_score.sql) | `ml_stat_score_ols` |
+| [rcs](methods/rcs.sql) | `ml_stat_rcs_basis` |
+| [rcs_curve](methods/rcs_curve.sql) | `ml_stat_rcs_curve` |
+| [rcs_fit](methods/rcs_fit.sql) | `ml_stat_fit_rcs` |
+| [rcs_knots](methods/rcs_knots.sql) | `ml_stat_rcs_knots` |
+| [subgroup](methods/subgroup.sql) | `ml_stat_subgroup_forest` |
+| [survival_calibration](methods/survival_calibration.sql) | `ml_stat_survival_calibration` |
+| [survival_dca](methods/survival_dca.sql) | `ml_stat_survival_dca` |
+| [time_auc](methods/time_auc.sql) | `ml_stat_time_auc_ci`, `ml_stat_compare_time_auc` |
+| [time_roc](methods/time_roc.sql) | `ml_stat_time_roc`, `ml_stat_time_brier` |

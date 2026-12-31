@@ -1,0 +1,56 @@
+<!doctype html><meta charset="utf-8"><title>Forest checks</title>
+<script src="../methods/forest.js"></script>
+<body data-result="pending">
+<script>
+const check = (v, label) => { if (!v) throw Error(label) }
+const sample = [null, '年龄 < 60 & <script> 很长的中文亚组标签测试', '60+', 'unknown'].map((category, row_id) => ({
+  row_id, category, method:'logit', modifier:'年龄分层', measure:'OR', excluded:2,
+  n:[40,20,20,0][row_id], events:[18,10,8,0][row_id],
+  interaction_status:'empty_level', interaction_p:null,
+  ...(row_id===3 ? {status:'empty',ratio:null,lower95:null,upper95:null,p:null} :
+    {status:'ok',ratio:[1,0.5,2][row_id],lower95:[0.5,0.25,1][row_id],upper95:[2,1,4][row_id],p:0.00001})
+}))
+function verify(rows) {
+  const svg = forestSVG([...rows].reverse())
+  document.body.append(svg)
+  const read = sel => Array.from(svg.querySelectorAll(sel))
+  check(read('.estimate').length===rows.filter(r=>r.status==='ok').length,'point count')
+  check(read('.interaction').length===1 && !read('script').length,'labels')
+  const mid = +svg.querySelector('.reference').getAttribute('x1')
+  for (const point of read('.estimate')) {
+    const r = rows[point.dataset.row]
+    const line = point.previousElementSibling
+    const unit = (+svg.querySelector('.tick-right').getAttribute('x')-mid)/Math.log(+svg.querySelector('.tick-right').textContent)
+    for (const [el,key,value] of [[point,'cx',r.ratio],[line,'x1',r.lower95],[line,'x2',r.upper95]])
+      check(Math.abs(+el.getAttribute(key)-mid-unit*Math.log(value))<0.001,'log geometry')
+  }
+  const xml = new DOMParser().parseFromString(new XMLSerializer().serializeToString(svg),'image/svg+xml')
+  check(!xml.querySelector('parsererror') && !xml.querySelector('script'),'portable XML')
+  for (const t of read('text')) {
+    const b=t.getBBox()
+    check(b.x>=0 && b.x+b.width<=svg.viewBox.baseVal.width,'overflow')
+  }
+  return svg
+}
+const plot=verify(sample)
+check(plot.textContent.includes(sample[1].category) && plot.textContent.includes('empty_level'),'failure and escaping')
+for (const update of [{method:'efron'},{ratio:0},{p:NaN},{row_id:2},{interaction_p:0.4},{lower95:0.8},{events:21}]) {
+  const bad=structuredClone(sample)
+  Object.assign(bad[1],update)
+  let rejected=false
+  try { forestSVG(bad) } catch { rejected=true }
+  check(rejected,'invalid input '+JSON.stringify(update))
+}
+// Optional integration fixture supplied by the DuckDB test runner.
+if (window.forestRows) for (const method of ['logit','efron','breslow']) {
+  const rows=window.forestRows.filter(r=>r.method===method).sort((a,b)=>a.row_id-b.row_id)
+  const svg=verify(rows)
+  check(rows.length===4 && svg.querySelector('.interaction').textContent.endsWith(
+    rows[0].interaction_p<0.001 ? '<0.001' : rows[0].interaction_p.toFixed(3)),'interaction '+method)
+  const xml=new XMLSerializer().serializeToString(svg)
+  const bytes=new TextEncoder().encode(xml)
+  document.body.append(`\n${method} ${btoa(String.fromCharCode(...bytes))}\n`)
+}
+document.body.dataset.result='pass'
+document.body.dataset.plots=document.querySelectorAll('svg').length
+</script>
