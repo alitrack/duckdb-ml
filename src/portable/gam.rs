@@ -397,7 +397,35 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
                 point["x"] = value.into();
                 points.push(point);
             }
-            report = Some((params, points));
+            // Restrict the posterior to the centered smooth, including its linear
+            // trend. The ordinary coefficients affect the trend covariance.
+            let dim = k - 1;
+            let center_x = x.mean();
+            let design = Mat::from_fn(n, dim, |i, j| {
+                root[i]
+                    * if j == 0 {
+                        x[i] - center_x
+                    } else {
+                        basis[(idx[i], j - 1)] - avg[j - 1]
+                    }
+            });
+            let r = design.qr().r();
+            let partial = trend.component_div(&norms);
+            let trend_var = 1. / xx + partial.dot(&(&gram * &partial));
+            let trend_load = &projected * &partial - &slopes;
+            let mut transform = Mat::identity(dim, dim);
+            transform[(0, 0)] = trend_var.sqrt();
+            for j in 0..k - 2 {
+                let col = vt.row(j).transpose() * (h[j].sqrt() / d[j]);
+                transform[(0, j + 1)] = trend_load.dot(&col);
+                transform.view_mut((1, j + 1), (k - 2, 1)).copy_from(&col);
+            }
+            let mut theta = VecD::zeros(dim);
+            theta[0] = linear;
+            theta.rows_mut(1, k - 2).copy_from(&coef);
+            let rank = (1. + 2. * h.sum() - h.norm_squared()).clamp(1., dim as f64);
+            let test = adjusted_smooth(&r * transform, &r * theta, scale, rank, rdf)?;
+            report = Some((params, points, test));
         }
         terms = Some((labels, beta, parametric));
     }
@@ -415,7 +443,11 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
         out["model"] = serde_json::json!({"kind":"gaussian-adjusted-v1","smooth":out["model"],"names":labels,"coefficients":beta.as_slice()});
         out["parametric_intercept"] = parametric.into();
     }
-    if let Some((params, points)) = report {
+    if let Some((params, points, (rank, lo, hi, prob))) = report {
+        out["smooth_ref_df"] = rank.into();
+        out["smooth_f_low"] = lo.into();
+        out["smooth_f_high"] = hi.into();
+        out["smooth_p"] = prob.into();
         out["parameters"] = params.into();
         out["points"] = points.into();
     }
@@ -464,7 +496,7 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
                 .zip(z.iter())
                 .map(|(s, y)| s.sqrt() * y / scale.sqrt()),
         );
-        let smooth_p = smooth_test(&scores, ref_df, rdf)?;
+        let (_, _, smooth_p) = smooth_test(&scores, ref_df, rdf)?;
         if ![t, p, f, fp].iter().all(|v| v.is_finite()) {
             return Err("gam: nonfinite inference".into());
         }
@@ -485,9 +517,34 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
     }
     Ok(out.to_string())
 }
+// Work on the small QR factor, avoiding an n by n covariance matrix.
+fn adjusted_smooth(
+    factor: Mat<f64>,
+    fitted: VecD<f64>,
+    scale: f64,
+    rank: f64,
+    rdf: f64,
+) -> Res<(f64, f64, f64, f64)> {
+    if !factor.iter().chain(fitted.iter()).all(|v| v.is_finite()) {
+        return Err("gam: nonfinite smooth contrast".into());
+    }
+    let dec = factor
+        .try_svd(true, false, f64::EPSILON, 100000)
+        .ok_or("gam: smooth covariance decomposition failed")?;
+    let s = dec.singular_values;
+    let cutoff = s.max() * f64::EPSILON.powf(0.45);
+    let active = s.iter().filter(|&&v| v > cutoff).count();
+    let rank = rank.min(active as f64);
+    let rotated = dec.u.ok_or("gam: missing smooth vectors")?.transpose() * fitted;
+    let scores: Vec<_> = (0..active)
+        .map(|i| rotated[i] / s[i] / scale.sqrt())
+        .collect();
+    let (lo, hi, p) = smooth_test(&scores, rank, rdf)?;
+    Ok((rank, lo, hi, p))
+}
 // Fractional-rank test for a centered smooth. Average the two orientations
 // of the last eigendirections, so eigenvector sign choices cannot change p.
-fn smooth_test(scores: &[f64], rank: f64, rdf: f64) -> Res<f64> {
+fn smooth_test(scores: &[f64], rank: f64, rdf: f64) -> Res<(f64, f64, f64)> {
     use statrs::distribution::{ContinuousCDF, FisherSnedecor};
     let k = rank.floor() as usize;
     let nu = rank - k as f64;
@@ -496,9 +553,15 @@ fn smooth_test(scores: &[f64], rank: f64, rdf: f64) -> Res<f64> {
     }
     let base = scores[..k].iter().map(|x| x * x).sum::<f64>();
     if nu == 0. {
-        return Ok(FisherSnedecor::new(rank, rdf)?.sf(base / rank));
+        let f = base / rank;
+        if !f.is_finite() {
+            return Err("gam: nonfinite smooth statistic".into());
+        }
+        return Ok((f, f, FisherSnedecor::new(rank, rdf)?.sf(f)));
     }
-    let extra = scores[k];
+    let extra = *scores
+        .get(k)
+        .ok_or("gam: missing fractional smooth score")?;
     let center = base + nu * extra * extra;
     let cross = (2. * nu * (1. - nu)).sqrt() * scores[k - 1] * extra;
     let a = (1. + nu + (1. - nu * nu).sqrt()) / 2.;
@@ -544,18 +607,35 @@ fn smooth_test(scores: &[f64], rank: f64, rdf: f64) -> Res<f64> {
         }
         p += 0.5 * v.clamp(0., 1.);
     }
-    Ok(p)
+    Ok((
+        (center - cross.abs()) / rank,
+        (center + cross.abs()) / rank,
+        p,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn smooth_rank_reduction() {
+        let mut factor = Mat::zeros(3, 3);
+        factor[(0, 0)] = 2.;
+        let fitted = VecD::from_vec(vec![4., 0., 0.]);
+        let (df, lo, hi, p) =
+            adjusted_smooth(factor.clone(), fitted.clone(), 1., 2.4, 30.).unwrap();
+        assert_eq!((df, lo, hi), (1., 4., 4.));
+        assert!((0.0..1.0).contains(&p));
+        factor[(0, 0)] = 0.;
+        assert!(adjusted_smooth(factor, fitted, 1., 2.4, 30.).is_err());
+        assert!(smooth_test(&[2.], 1.2, 30.).is_err());
+    }
+    #[test]
     fn smooth_orientation() {
         let p = smooth_test(&[1., 2., 0.5], 2.4, 30.).unwrap();
         assert_eq!(p, smooth_test(&[1., -2., 0.5], 2.4, 30.).unwrap());
         // mgcv 1.9-1 testStat(c(3,4,.5),diag(3),diag(c(9,4,1)),rank=2.4,res.df=30)
-        assert!((p - 0.1317061871777757).abs() < 1e-5);
+        assert!((p.2 - 0.1317061871777757).abs() < 1e-5);
     }
     #[test]
     fn adjusted_inference() {
@@ -571,6 +651,12 @@ mod tests {
         let result: serde_json::Value = serde_json::from_str(&fit(&req).unwrap()).unwrap();
         let plain: serde_json::Value = serde_json::from_str(&fit(&input).unwrap()).unwrap();
         assert_eq!(result["model"], plain["model"]);
+        assert!(plain.get("smooth_p").is_none());
+        let prob = result["smooth_p"].as_f64().unwrap();
+        assert!((0.0..=1.0).contains(&prob));
+        assert!(
+            result["smooth_f_low"].as_f64().unwrap() <= result["smooth_f_high"].as_f64().unwrap()
+        );
         assert_eq!(result["parameters"].as_array().unwrap().len(), 2);
         assert!(result["points"][1]["se"].as_f64().unwrap() > 0.);
         req["evaluate"]["names"] = serde_json::json!(["wrong"]);

@@ -76,4 +76,7 @@ SELECT (r->>'n')::BIGINT AS n,(r->>'k')::INT AS k,(r->>'edf')::DOUBLE AS edf,
  (r->>'adjusted_r_squared')::DOUBLE AS adjusted_r_squared,
  (r->>'deviance_explained')::DOUBLE AS deviance_explained,
  (r->'parameters')::STRUCT(term VARCHAR,estimate DOUBLE,se DOUBLE,t DOUBLE,p DOUBLE,lower DOUBLE,upper DOUBLE)[] AS parameters,
- (r->'points')::STRUCT(x DOUBLE,estimate DOUBLE,se DOUBLE,lower DOUBLE,upper DOUBLE)[] AS points FROM fitted;
+ (r->'points')::STRUCT(x DOUBLE,estimate DOUBLE,se DOUBLE,lower DOUBLE,upper DOUBLE)[] AS points,
+ (r->>'smooth_ref_df')::DOUBLE AS smooth_ref_df,(r->>'smooth_f_low')::DOUBLE AS smooth_f_low,
+ (r->>'smooth_f_high')::DOUBLE AS smooth_f_high,
+ coalesce((r->>'smooth_p')::DOUBLE,error('gam: adjusted smooth test requires a current build')) AS smooth_p FROM fitted;

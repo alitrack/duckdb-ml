@@ -189,10 +189,15 @@ CREATE TEMP TABLE adjusted_ci AS FROM ml_stat_infer_adjusted_gam_gaussian(
  [0,1,2,3,4,5,6,7], [0.1,1,1.3,1,0.2,-0.6,-1,-0.8],
  [[0],[1],[0],[1],[0],[1],[0],[1]], ['group'],
  [2.5,2.5], [[0],[1]], ['group'], 5, [1,2,1,3,1,2,1,1]);
+SELECT smooth_edf, smooth_ref_df, smooth_f_low, smooth_f_high, smooth_p FROM adjusted_ci;
 SELECT unnest(parameters,recursive := true) FROM adjusted_ci;
 SELECT unnest(points,recursive := true) FROM adjusted_ci;
 ```
 
 Pass the training lists and names, then the evaluation grid, evaluation rows and matching ordered names. The final two arguments are optional `k` and prior weights. The native request adds `evaluate` with `x`, `rows` and `names` to the adjusted fit input. Supply 1 to 4096 points. The label `(Intercept)` is reserved. Do not combine `evaluate` with `at`.
 
-The report preserves the fitted model and diagnostics. `parameters` starts with the intercept for the centered smooth, followed by each ordinary coefficient. Two-sided t tests use residual degrees of freedom `n - edf`. Parameter intervals use normal 95% limits as in `confint.default`. `points` contains fitted means, conditional Bayesian standard errors and pointwise normal 95% limits in input order. The calculation holds smoothing fixed and includes covariance between terms. It excludes new observation noise and does not provide simultaneous bands or a joint test of the adjusted smooth. Inference requires positive residual variation in the full basis. Save the report to retain intervals. The portable model alone replays means.
+The report preserves the fitted model and diagnostics. `parameters` starts with the intercept for the centered smooth, followed by each ordinary coefficient. Two-sided t tests use residual degrees of freedom `n - edf`. Parameter intervals use normal 95% limits as in `confint.default`. `points` contains fitted means, conditional Bayesian standard errors and pointwise normal 95% limits in input order. The calculation holds smoothing fixed and includes covariance between terms. It excludes new observation noise and does not provide simultaneous bands. Inference requires positive residual variation in the full basis. Save the report to retain intervals. The portable model alone replays means.
+
+The adjusted report also tests whether the entire centered smooth, including its linear trend, is zero after accounting for the ordinary terms. Use `smooth_p` for the approximate joint test and `smooth_ref_df` for the reference degrees of freedom. For fractional rank, the signs of eigenvectors can change the F statistic displayed by `summary.gam`. `smooth_f_low` and `smooth_f_high` are the two ordered values, not confidence limits. The test averages their tail probabilities. At integer rank the two values coincide. Very small probabilities may round to zero or differ in relative terms across numerical integrations.
+
+Check the fitted EDF and GCV before comparing tests between implementations. With weak signals and irregular spacing, different local GCV minima can change even the significance decision. In a synthetic weighted example with `x = (i/64)^2` and `k = 14`, the default R fit gave p about 0.268. Searching a wider smoothing grid in R lowered GCV from 0.02423 to 0.01888 and gave p about 0.00078, consistent with this fit. This test conditions on the selected smoothing parameter.

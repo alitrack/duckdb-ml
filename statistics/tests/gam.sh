@@ -38,6 +38,16 @@ SELECT IF(scale_est=0 AND adjusted_r_squared IS NULL AND deviance_explained IS N
 CREATE TEMP TABLE cov_inputs AS WITH obs AS (SELECT i,x,x+cos(i*0.8) AS a,(i%3=0)::INT AS b FROM (SELECT i,i/64.0 AS x FROM range(1,65) t(i)))
 SELECT list(x ORDER BY i) xs,list([a,b] ORDER BY i) zs,list(1+(i%5)*0.4 ORDER BY i) ws,
  list(sin(7*x)+0.22*cos(i*2.1)+0.15*sin(i*0.7)+1.2*a-0.65*b ORDER BY i) ys FROM obs;
+-- Weak signal, weighted fractional rank and unweighted linear limit (mgcv 1.9-1).
+CREATE TEMP TABLE weak AS SELECT xs,zs,ws,list_transform(ys,lambda v,i: v-0.965*sin(7*xs[i])) AS ys FROM cov_inputs;
+SELECT IF(abs(smooth_ref_df-1.387356926791433)<1e-5 AND abs(smooth_f_low-1.183599419077094)<1e-5
+ AND abs(smooth_f_high-1.901191836459759)<1e-5 AND abs(smooth_p-0.2232759213714545)<1e-5,
+ 'Adjusted smooth OK',error('adjusted smooth'))
+FROM ml_stat_infer_adjusted_gam_gaussian((SELECT xs FROM weak),(SELECT ys FROM weak),(SELECT zs FROM weak),['a','b'],[0.5],[[1,0]],['a','b'],8,(SELECT ws FROM weak));
+SELECT IF(abs(smooth_ref_df-1)<1e-5 AND abs(smooth_f_low-2.28417440839)<1e-5
+ AND abs(smooth_f_high-2.28417440839)<1e-5 AND abs(smooth_p-0.135948747)<1e-5,
+ 'Adjusted linear limit OK',error('adjusted linear limit'))
+FROM ml_stat_infer_adjusted_gam_gaussian((SELECT xs FROM weak),(SELECT ys FROM weak),(SELECT zs FROM weak),['a','b'],[0.5],[[1,0]],['a','b'],8);
 CREATE TEMP TABLE adjusted_ci AS
 FROM ml_stat_infer_adjusted_gam_gaussian((SELECT xs FROM cov_inputs),(SELECT ys FROM cov_inputs),(SELECT zs FROM cov_inputs),['a','b'],[-0.2,0.43,1.3],[[0.1,1],[0.73,1],[1.6,1]],['a','b'],10,(SELECT ws FROM cov_inputs));
 SELECT IF(len(parameters)=3 AND parameters[1].term='(Intercept)' AND parameters[2].term='a' AND parameters[3].term='b'
