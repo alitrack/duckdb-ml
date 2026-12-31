@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 32 macros. The complete set has 69 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 33 macros. The complete set has 70 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -291,3 +291,31 @@ CREATE TEMP TABLE curves AS FROM ml_stat_infer_by_gam_gaussian(
 SELECT group_test,tests,points FROM curves;
 FROM ml_stat_score_by_gam_gaussian((SELECT model FROM curves),[8,8],['A','B']);
 ```
+
+## Pairwise differences between group curves
+
+`ml_stat_contrast_by_gam_gaussian(x,y,groups,left_group,right_group,grid,k0 := 10,weights0 := NULL)`
+fits all groups together and compares two distinct observed labels. The same limits as for group
+smooths apply. Use 1–4096 grid values and check the observed range of each group before extrapolating.
+
+```sql
+CREATE TEMP TABLE delta_report AS FROM ml_stat_contrast_by_gam_gaussian(
+  range(1,25),list_transform(range(1,25),lambda i:sin(i/4.0)+0.3*(i%2)+0.1*cos(i)),
+  repeat(['A','B'],12),'A','B',[6,8,10],5);
+SELECT left_group,right_group,shape_test,unnest(differences) FROM delta_report;
+```
+
+- `differences` gives the fitted mean on the left minus the mean on the right, including group
+  offsets. Each row contains `x`, `estimate`, `se`, `lower` and `upper` in grid order. For a design
+  row difference D, the variance is D V D' using the full joint coefficient covariance V. The 95%
+  intervals are pointwise and conditional on the fitted penalties. No simultaneous or multiple-pair
+  adjustment is applied.
+- `shape_test` asks whether the two curves can differ by a constant alone. This separate partial F
+  test uses the full **unpenalized** thin plate basis at the specified k and the same prior weights.
+  It constrains the linear trend and radial coefficients to agree, leaving group offsets and all
+  other curves free. For g groups the degrees of freedom are k − 1 and n − g k. The test assumes
+  independent Gaussian errors with variance proportional to inverse weight and a fixed basis.
+  Its result does not depend on the prediction grid. A constant shift may give a nonzero pointwise
+  difference without evidence of different shapes.
+- `model` supports `ml_stat_score_by_gam_gaussian` for offline mean predictions. Subtract predictions
+  at matching x values to replay the difference. Save the report to retain intervals and the test.

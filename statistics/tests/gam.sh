@@ -65,6 +65,26 @@ CREATE TEMP TABLE curves AS FROM ml_stat_infer_by_gam_gaussian((SELECT xs FROM o
 SELECT IF(group_test.df=2 AND abs(group_test.f-54.0349682358)<1e-5 AND tests[1].term='B'
  AND abs(tests[1].p-0.33421215268)<1e-6 AND abs(points[3].se-0.0791786128)<1e-6
  AND abs(points[1].estimate-0.37397622054)<1e-6,'By-level OK',error('by-level inference')) FROM curves;
+CREATE TEMP TABLE contrast_input AS WITH d AS (SELECT i,i/120.0 AS x,cos(1.13*i) AS a,['A','B','C'][1+i%3] AS arm FROM range(1,121)t(i))
+SELECT list(x ORDER BY i) AS xs,list(arm ORDER BY i) AS labels,list([x::VARCHAR,arm,a::VARCHAR] ORDER BY i) AS rows_x,
+ list(1+i%5*0.4 ORDER BY i) AS ws,list(0.13*sin(1.87*i)+0.1*cos(0.61*i)+0.3*(arm='B')::INT+
+ sin(7*x)+0.035*(arm='B')::INT*cos(5*x) ORDER BY i) AS ys FROM d;
+CREATE TEMP TABLE contrast_fit AS FROM ml_stat_contrast_by_gam_gaussian(
+ (SELECT xs FROM contrast_input),(SELECT ys FROM contrast_input),(SELECT labels FROM contrast_input),'C','B',[-0.1,0.4,1.2],6,(SELECT ws FROM contrast_input));
+CREATE TEMP TABLE contrast_rev AS FROM ml_stat_contrast_by_gam_gaussian(
+ (SELECT xs FROM contrast_input),(SELECT ys FROM contrast_input),(SELECT labels FROM contrast_input),'B','C',[-0.1,0.4,1.2],6,(SELECT ws FROM contrast_input));
+-- R mgcv lpmatrix differences with Vp, plus a weighted lm nested test
+-- merging only the two smooth blocks (group offsets remain unrestricted).
+SELECT IF(c.shape_test.df1=5 AND c.shape_test.df2=102 AND abs(c.shape_test.p-0.838031002896)<1e-8
+ AND abs(c.differences[2].estimate+0.284655017)<1e-6 AND abs(c.differences[2].se-0.059340819)<1e-6
+ AND abs(c.differences[2].upper+0.168349149)<1e-6 AND c.differences[2].x=0.4
+ AND abs(c.differences[2].upper+r.differences[2].lower)<1e-6 AND abs(c.shape_test.f-r.shape_test.f)<1e-8,
+ 'Curve contrast OK',error('curve contrast')) FROM contrast_fit c,contrast_rev r;
+COPY contrast_fit TO '$out/contrast.parquet' (FORMAT PARQUET);
+CREATE TEMP TABLE contrast_alt AS FROM ml_stat_contrast_by_gam_gaussian(
+ (SELECT xs FROM obs),(SELECT ys FROM obs),(SELECT labels FROM obs),'C','B',[-0.1,0.4,1.2],6,(SELECT ws FROM obs));
+SELECT IF(abs(shape_test.p/3.6759766669e-11-1)<1e-5 AND abs(differences[2].lower-0.010126532)<1e-6,
+ 'Shape signal OK',error('shape signal')) FROM contrast_alt;
 COPY curves TO '$out/by.parquet' (FORMAT PARQUET);
 CREATE TEMP TABLE interact_obs AS WITH d AS (SELECT i,i/120.0 AS x,cos(1.13*i) AS a,['A','B','C'][1+i%3] AS arm FROM range(1,121)t(i))
 SELECT list(x ORDER BY i) AS xs,list(arm ORDER BY i) AS labels,list([x::VARCHAR,arm,a::VARCHAR] ORDER BY i) AS rows_x,
@@ -176,6 +196,9 @@ SELECT IF(count(*)=3 AND countif(abs(fit-[0.37397622054,0.3300959541,0.312270870
 replay -c "CREATE TEMP TABLE curves AS FROM '$out/interact.parquet';
 SELECT IF(count(*)=3 AND countif(abs(fit-[-0.21737383196,0.626159358,2.043638499][row_id])<1e-6)=3,
  'interact replay OK',error('interact replay')) FROM ml_stat_score_factor_gam_gaussian((SELECT model FROM curves),[['-0.1','B','0'],['0.4','A','1'],['1.2','B','-1']],['x','arm','a']);"
+replay -c "CREATE TEMP TABLE saved AS FROM '$out/contrast.parquet';
+SELECT IF(abs(sum(IF(row_id=1,fit,-fit))-(SELECT differences[2].estimate FROM saved))<1e-10 AND count(*)=2,
+ 'Contrast replay OK',error('contrast replay')) FROM ml_stat_score_by_gam_gaussian((SELECT model FROM saved),[0.4,0.4],['C','B']);"
 reject() {
  if replay -c "$2" >"$out/error" 2>&1; then exit 1; fi
  grep -F "$1" "$out/error" >/dev/null || { cat "$out/error"; exit 1; }
@@ -192,3 +215,8 @@ reject 'complete training rows' "FROM ml_stat_learn_design(['arm'],['A'],[['A'],
 reject 'unknown level' "FROM ml_stat_score_factor_gam_gaussian((SELECT model FROM '$out/factor.parquet'),[['-0.1','0.6','D','0','M'],['0.4','1.2','C','1','F'],['1.2','-0.2','A','-1','M']],['x','z','arm','a','sex']);"
 reject 'unknown or misaligned' "FROM ml_stat_score_by_gam_gaussian((SELECT model FROM '$out/by.parquet'),[1],['D']);"
 reject 'invalid by-level model' "FROM ml_stat_score_by_gam_gaussian((SELECT struct_update(model,coefficients:=[]) FROM '$out/by.parquet'),[1],['B']);"
+for pair in "'A','A'" "'A','Z'"; do
+ if cli -unsigned -cmd "LOAD '$ML_EXTENSION'" -cmd '.read core.sql' -cmd '.read fit.sql' \
+    -c "FROM ml_stat_contrast_by_gam_gaussian([1,2],[1,2],['A','B'],$pair,[1],4);" > "$out/error" 2>&1; then exit 1; fi
+ grep -F 'two distinct observed groups' "$out/error" >/dev/null
+done

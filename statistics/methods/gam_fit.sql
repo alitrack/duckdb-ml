@@ -181,3 +181,32 @@ SELECT (r->>'n')::BIGINT AS n,(r->>'edf')::DOUBLE AS edf,(r->>'gcv')::DOUBLE AS 
  (r->'tests')::STRUCT(term VARCHAR,edf DOUBLE,ref_df DOUBLE,f_low DOUBLE,f_high DOUBLE,p DOUBLE)[] AS tests,
  (r->'ordinary_tests'->0)::STRUCT(term VARCHAR,df BIGINT,f DOUBLE,p DOUBLE) AS group_test,
  (r->'points')::STRUCT(estimate DOUBLE,se DOUBLE,lower DOUBLE,upper DOUBLE)[] AS points FROM fitted;
+
+-- The first two levels determine the signed comparison. Additional levels
+-- retain their own offset and smooth in both models of the partial F test.
+CREATE OR REPLACE TEMP MACRO ml_stat_contrast_by_gam_gaussian(x0,y0,groups0,left0,right0,grid0,k0 := 10,weights0 := NULL) AS TABLE
+WITH supplied AS MATERIALIZED (
+ SELECT x0::DOUBLE[] AS xs,groups0::VARCHAR[] AS labels,[left0::VARCHAR,right0::VARCHAR] AS pair,
+ grid0::DOUBLE[] AS gx
+), ordered AS MATERIALIZED (
+ SELECT *,pair || list_sort(list_filter(list_distinct(labels),lambda v:NOT list_contains(pair,v))) AS lv
+ FROM supplied WHERE CASE WHEN labels IS NULL OR xs IS NULL OR len(xs)<>len(labels)
+ OR list_unique(labels) NOT BETWEEN 2 AND 6 OR list_count(labels)<>len(labels)
+ OR list_unique(pair)<>2 OR NOT list_has_all(labels,pair)
+ THEN error('gam: expected two distinct observed groups and aligned training labels')
+ WHEN gx IS NULL OR len(gx) NOT BETWEEN 1 AND 4096 OR list_count(gx)<>len(gx)
+ THEN error('gam: invalid contrast grid') ELSE true END
+), fitted AS MATERIALIZED (
+ SELECT pair,gx,ml_gam_gaussian(json_object('by_level',true,'compare_first_two',true,
+ 'names',lv,'smooths',repeat([k0],len(lv)),'rows',list_transform(xs,lambda v,i:[v,list_position(lv,labels[i])]),
+ 'y',y0,'weights',weights0,'evaluate',json_object('names',lv,'rows',list_transform(gx,lambda v:[v,1])))::VARCHAR)::JSON AS r
+ FROM ordered
+)
+SELECT pair[1] AS left_group,pair[2] AS right_group,(r->>'n')::BIGINT AS n,
+ (r->>'edf')::DOUBLE AS edf,(r->>'gcv')::DOUBLE AS gcv,
+ (r->'model')::STRUCT(kind VARCHAR,names VARCHAR[],intercept DOUBLE,
+ terms STRUCT(kind VARCHAR,origin DOUBLE,span DOUBLE,knots DOUBLE[],weights DOUBLE[],intercept DOUBLE,linear DOUBLE)[],
+ coefficients DOUBLE[]) AS model,
+ (r->'shape_test')::STRUCT(df1 BIGINT,df2 DOUBLE,f DOUBLE,p DOUBLE) AS shape_test,
+ list_transform((r->'differences')::STRUCT(estimate DOUBLE,se DOUBLE,lower DOUBLE,upper DOUBLE)[],
+ lambda d,i:struct_insert(d,x:=gx[i])) AS differences FROM fitted;

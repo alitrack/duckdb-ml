@@ -13,6 +13,8 @@ pub(super) struct Request {
     groups: Option<Vec<String>>,
     #[serde(default)]
     by_level: bool,
+    #[serde(default)]
+    compare_first_two: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -172,6 +174,45 @@ fn inactive(blocks: &[std::ops::Range<usize>], level: usize) -> impl Iterator<It
         .flat_map(|(j, b)| std::iter::once(j + 1).chain(b.clone()))
 }
 
+// Full-basis partial F test of equal centered functions. Leave offsets
+// and all other groups unrestricted. For X = U S V', C V S^-1 is a
+// covariance factor for the unpenalized contrast in scaled coordinates.
+fn shape_test(
+    sys: &System,
+    scales: &VecD<f64>,
+    vt: &Mat<f64>,
+    singular: &VecD<f64>,
+) -> Res<serde_json::Value> {
+    use statrs::distribution::{ContinuousCDF, FisherSnedecor};
+    let df = sys.blocks[0].len() + 1;
+    let residual = sys.n - scales.len() as f64;
+    let mut c = Mat::zeros(df, scales.len());
+    for (j, sign) in [(0, 1.), (1, -1.)] {
+        for (i, h) in std::iter::once(j + 1)
+            .chain(sys.blocks[j].clone())
+            .enumerate()
+        {
+            c[(i, h)] = sign / scales[h];
+        }
+    }
+    let delta = &c * &sys.full;
+    let mut factor = c * vt.transpose();
+    for (mut col, s) in factor.column_iter_mut().zip(singular.iter()) {
+        col.unscale_mut(*s);
+    }
+    let cov = &factor * factor.transpose();
+    let chol = cov.cholesky().ok_or("gam: singular shape covariance")?;
+    let f = delta.dot(&chol.solve(&delta)) / df as f64 / (sys.rss / residual);
+    if !f.is_finite() || f < 0. {
+        return Err("gam: invalid shape F".into());
+    }
+    let p = FisherSnedecor::new(df as f64, residual)?.sf(f);
+    if !p.is_finite() {
+        return Err("gam: invalid shape probability".into());
+    }
+    Ok(json!({"df1":df,"df2":residual,"f":f,"p":p}))
+}
+
 pub(super) fn fit(req: Request) -> Res<String> {
     let Request {
         rows,
@@ -182,6 +223,7 @@ pub(super) fn fit(req: Request) -> Res<String> {
         evaluate,
         mut groups,
         by_level,
+        compare_first_two,
     } = req;
     let n = y.len();
     let q = smooths.len();
@@ -192,6 +234,9 @@ pub(super) fn fit(req: Request) -> Res<String> {
             return Err("gam: invalid by-level specification".into());
         }
         groups = Some(vec!["group".into(); q - 1]);
+    }
+    if compare_first_two && (!by_level || smooths[0] != smooths[1]) {
+        return Err("gam: comparison needs two group smooths with a common basis".into());
     }
     let p = if by_level { 2 * q - 1 } else { names.len() };
     let invalid = |r: &Vec<f64>| {
@@ -395,7 +440,7 @@ pub(super) fn fit(req: Request) -> Res<String> {
         // Use unweighted new rows with training centering and scaling. The
         // full quadratic form includes intercept and between-term covariance.
         let mut points = Vec::with_capacity(grid.rows.len());
-        for row in grid.rows {
+        let design_row = |row: &[f64]| {
             let mut v = VecD::zeros(cols);
             v[0] = 1.;
             for (j, b) in bases.iter().enumerate() {
@@ -421,11 +466,32 @@ pub(super) fn fit(req: Request) -> Res<String> {
                 }
             }
             v.component_div_assign(&scales);
-            let variance = scale * v.dot(&(&fit.inverse * &v));
+            v
+        };
+        let interval = |v: &VecD<f64>, offset: f64| -> Res<serde_json::Value> {
+            let variance = scale * v.dot(&(&fit.inverse * v));
             if !variance.is_finite() || variance < 0. {
                 return Err("gam: invalid joint variance".into());
             }
-            points.push(super::bounds(center + v.dot(&fit.beta), variance.sqrt())?);
+            super::bounds(offset + v.dot(&fit.beta), variance.sqrt())
+        };
+        let mut differences = Vec::new();
+        for row in grid.rows {
+            let v = design_row(&row);
+            points.push(interval(&v, center)?);
+            if compare_first_two {
+                let delta = design_row(&[row[0], 1.]) - design_row(&[row[0], 2.]);
+                differences.push(interval(&delta, 0.)?);
+            }
+        }
+        if compare_first_two {
+            report["shape_test"] = shape_test(
+                &sys,
+                &scales,
+                sv.v_t.as_ref().ok_or("gam: missing singular vectors")?,
+                &sv.singular_values,
+            )?;
+            report["differences"] = differences.into();
         }
         if let Some(labels) = groups {
             report["ordinary_tests"] =
@@ -442,6 +508,22 @@ pub(super) fn fit(req: Request) -> Res<String> {
 #[cfg(test)]
 mod multi_tests {
     use super::super::gam_gaussian;
+    #[test]
+    fn parallel_curves() {
+        let mut v = serde_json::json!({"names":["A","B"],"smooths":[5,5],"by_level":true,"compare_first_two":true,
+        "rows":(0..60).map(|i|[i/2,1+i%2]).collect::<Vec<_>>(),
+        "y":(0..60).map(|i|((i/2) as f64*0.2).sin()+2.*(i%2) as f64+0.1*((i/2) as f64).cos()).collect::<Vec<_>>(),
+        "evaluate":{"rows":[[10,1],[11,1]],"names":["A","B"]}});
+        let fit = |v: &serde_json::Value| gam_gaussian(&v.to_string(), "");
+        let r: serde_json::Value = serde_json::from_str(&fit(&v).unwrap()).unwrap();
+        assert!(r["shape_test"]["p"].as_f64().unwrap() > 0.99999);
+        assert!((r["differences"][0]["estimate"].as_f64().unwrap() + 2.).abs() < 1e-6);
+        v["smooths"][1] = 4.into();
+        assert!(fit(&v).is_err());
+        v["smooths"][1] = 5.into();
+        v["by_level"] = false.into();
+        assert!(fit(&v).is_err());
+    }
     #[test]
     fn by_group() {
         let mut v = serde_json::json!({"names":["A","B"],"smooths":[4,4],"by_level":true,
