@@ -11,13 +11,15 @@ struct Input {
     k: Option<usize>,
     at: Option<Vec<f64>>,
     weights: Option<Vec<f64>>,
+    covariates: Option<Vec<Vec<f64>>>,
+    names: Option<Vec<String>>,
 }
 
 // Minimize GCV over a log grid and refine the best cell. Compare both limits.
-fn choose(d: &VecD<f64>, z: &VecD<f64>, rss: f64, n: f64) -> (VecD<f64>, f64, f64) {
+fn choose(d: &VecD<f64>, z: &VecD<f64>, rss: f64, n: f64, fixed: usize) -> (VecD<f64>, f64, f64) {
     let score = |t: f64| {
         let h = d.map(|v| v / (v + t));
-        let edf = 2. + h.sum();
+        let edf = fixed as f64 + h.sum();
         let loss = rss + (z - z.component_mul(&h)).norm_squared();
         (h, edf, loss * n / (n - edf).powi(2))
     };
@@ -59,6 +61,8 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
         k,
         at,
         weights: prior,
+        covariates,
+        names,
     } = serde_json::from_str(s)?;
     let n = x.len();
     let k = k.unwrap_or(10);
@@ -72,6 +76,28 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
     }
     if prior.is_some() && at.is_some() {
         return Err("gam: weighted inference is unsupported".into());
+    }
+    let p = names.as_ref().map_or(0, Vec::len);
+    match (&covariates, &names) {
+        (None, None) => (),
+        (Some(rows), Some(labels))
+            if (1..=32).contains(&p)
+                && n > k + p
+                && rows.len() == n
+                && labels
+                    .iter()
+                    .enumerate()
+                    .all(|(j, s)| !s.trim().is_empty() && !labels[..j].contains(s))
+                && rows
+                    .iter()
+                    .all(|row| row.len() == p && row.iter().all(|x| x.is_finite())) => {}
+        _ => return Err(
+            "gam: require 1 to 32 uniquely named finite covariates, one row per x and n > k + p"
+                .into(),
+        ),
+    }
+    if p > 0 && at.is_some() {
+        return Err("gam: adjusted inference is unsupported".into());
     }
     let weighted = prior.is_some();
     let prior = VecD::from_vec(prior.unwrap_or_else(|| vec![1.; n]));
@@ -114,8 +140,8 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
     let inv = (c.transpose() * &c)
         .try_inverse()
         .ok_or("gam: singular constraints")?;
-    let p = Mat::identity(k, k) - &c * inv * c.transpose();
-    let r = u * p;
+    let projector = Mat::identity(k, k) - &c * inv * c.transpose();
+    let r = u * projector;
     let pen = SymmetricEigen::try_new(r.transpose() * &kernel * &r, f64::EPSILON, 100000)
         .ok_or("gam: penalty decomposition failed")?;
     let keep: Vec<_> = (0..k)
@@ -154,8 +180,8 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
     let xx = xc.norm_squared();
     let slope = xc.dot(&yc) / xx;
     let variation = yc.norm_squared();
-    let target = &yc - &xc * slope;
-    let affine = target.norm_squared() <= 1e-26 * variation;
+    let mut target = &yc - &xc * slope;
+
     let mut means = VecD::zeros(k - 2);
     let mut slopes = VecD::zeros(k - 2);
     for (j, mut v) in b.column_iter_mut().enumerate() {
@@ -170,13 +196,58 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
         v.axpy(-means[j], &root, 1.);
         v.axpy(-slopes[j], &xc, 1.);
     }
+    // Partial out ordinary terms from both the response and penalized basis.
+    // Keep the projections to recover coefficients after GCV selection.
+    let basis_scale = if p > 0 { b.norm() } else { 0. };
+    let mut adjustment = None;
+    if let (Some(rows), Some(labels)) = (covariates, names) {
+        let mut design = Mat::from_fn(n, p, |i, j| rows[i][j]);
+        let raw_mean = VecD::from_fn(p, |j, _| design.column(j).mean());
+        let mut centers = VecD::zeros(p);
+        let mut trend = VecD::zeros(p);
+        let mut norms = VecD::zeros(p);
+        for (j, mut v) in design.column_iter_mut().enumerate() {
+            centers[j] = prior.dot(&v) / total;
+            v.add_scalar_mut(-centers[j]);
+            v.component_mul_assign(&root);
+            let original = v.norm();
+            trend[j] = xc.dot(&v) / xx;
+            v.axpy(-trend[j], &xc, 1.);
+            norms[j] = v.norm();
+            if !norms[j].is_finite()
+                || norms[j] <= original * 1e-10
+                || rows.iter().all(|row| row[j] == rows[0][j])
+            {
+                return Err("gam: covariate collinear with intercept or trend".into());
+            }
+            v.unscale_mut(norms[j]);
+        }
+        let dec = design
+            .clone()
+            .try_svd(true, true, f64::EPSILON, 100000)
+            .ok_or("gam: covariate decomposition failed")?;
+        let tol = dec.singular_values.max() * 1e-10;
+        if dec.singular_values.min() <= tol {
+            return Err("gam: collinear covariates".into());
+        }
+        let inverse = dec.pseudo_inverse(tol)?;
+        let response = &inverse * &target;
+        let projection = &inverse * &b;
+        target -= &design * &response;
+        b -= &design * &projection;
+        adjustment = Some((
+            labels, raw_mean, centers, trend, norms, response, projection,
+        ));
+    }
+    let fixed = 2 + p;
+    let affine = target.norm_squared() <= 1e-26 * variation;
     let svd = b
         .try_svd(true, true, f64::EPSILON, 100000)
         .ok_or("gam: design decomposition failed")?;
     let q = svd.u.ok_or("gam: missing left vectors")?;
     let vt = svd.v_t.ok_or("gam: missing right vectors")?;
     let d = svd.singular_values;
-    if d.min() <= d.max() * 1e-10 {
+    if d.min() <= d.max().max(basis_scale) * 1e-10 {
         return Err("gam: deficient design rank".into());
     }
     let z = q.transpose() * &target;
@@ -184,15 +255,30 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
     let (h, edf, gcv) = if affine {
         (
             VecD::zeros(k - 2),
-            2.0,
-            (rss + z.norm_squared()) * (n as f64) / ((n - 2) as f64).powi(2),
+            fixed as f64,
+            (rss + z.norm_squared()) * (n as f64) / ((n - fixed) as f64).powi(2),
         )
     } else {
-        choose(&d.map(|v| v * v), &z, rss, n as f64)
+        choose(&d.map(|v| v * v), &z, rss, n as f64, fixed)
     };
     let coef = vt.transpose() * h.component_mul(&z).component_div(&d);
-    let linear = slope - slopes.dot(&coef);
-    let intercept = ym - means.dot(&coef) - linear * xm;
+    let mut linear = slope - slopes.dot(&coef);
+    let mut offset = ym - means.dot(&coef);
+    let mut terms = None;
+    if let Some((labels, raw_mean, centers, trend, norms, response, projection)) = adjustment {
+        let beta = (response - projection * &coef).component_div(&norms);
+        linear -= trend.dot(&beta);
+        offset -= centers.dot(&beta);
+        // Center the smooth over training rows, including for nonuniform prior weights.
+        let residual = &target - &q * h.component_mul(&z);
+        let centered = (0..n).map(|i| y[i] - residual[i] / root[i]).sum::<f64>() / n as f64;
+        let parametric = centered - raw_mean.dot(&beta);
+        if !parametric.is_finite() || !beta.iter().all(|v| v.is_finite()) {
+            return Err("gam: nonfinite coefficients".into());
+        }
+        terms = Some((labels, beta, parametric));
+    }
+    let intercept = offset - linear * xm;
     let weights = &w * coef;
     if ![linear, intercept, edf, gcv]
         .iter()
@@ -202,7 +288,11 @@ pub(super) fn gam_gaussian(s: &str, _: &str) -> Res<String> {
         return Err("gam: nonfinite result".into());
     }
     let mut out = serde_json::json!({"n":n,"k":k,"edf":edf,"gcv":gcv,"model":{"kind":"gaussian-tp-v1","origin":origin,"span":span,"knots":knots,"weights":weights.as_slice(),"intercept":intercept,"linear":linear}});
-    if weighted {
+    if let Some((labels, beta, parametric)) = terms {
+        out["model"] = serde_json::json!({"kind":"gaussian-adjusted-v1","smooth":out["model"],"names":labels,"coefficients":beta.as_slice()});
+        out["parametric_intercept"] = parametric.into();
+    }
+    if weighted || p > 0 {
         let rdf = n as f64 - edf;
         let scale = gcv * (rdf / n as f64);
         out["scale_est"] = scale.into();
@@ -359,6 +449,16 @@ mod tests {
         assert_eq!(p, smooth_test(&[1., -2., 0.5], 2.4, 30.).unwrap());
         // mgcv 1.9-1 testStat(c(3,4,.5),diag(3),diag(c(9,4,1)),rank=2.4,res.df=30)
         assert!((p - 0.1317061871777757).abs() < 1e-5);
+    }
+    #[test]
+    fn covariate_validation() {
+        let run = |v: Vec<f64>| {
+            gam_gaussian(&serde_json::json!({"x":[1,2,3,4,5,6],"y":[1,4,3,8,1,5],"k":3,"names":["a"],"covariates":v.into_iter().map(|x|vec![x]).collect::<Vec<_>>()}).to_string(),"")
+        };
+        assert!(run(vec![0., 1., 0., 1., 0., 1.]).is_ok());
+        for v in [vec![1.; 6], vec![1., 2., 3., 4., 5., 6.], vec![0., 1.]] {
+            assert!(run(v).is_err());
+        }
     }
     #[test]
     fn prior_weights() {

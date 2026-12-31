@@ -7,7 +7,7 @@ Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use C
 FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
 ```
 
-The example uses DuckDB regression aggregates. The 51 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+The example uses DuckDB regression aggregates. The 52 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
 
 ```sql
 LOAD '/absolute/path/to/ml.duckdb_extension';
@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 24 macros. The complete set has 57 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 25 macros. The complete set has 59 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -166,3 +166,18 @@ FROM ml_stat_score_gam_gaussian((SELECT model FROM weighted_curve), [0,2.5,7]);
 Use a current source build. Supply one finite positive prior weight per row in the same order as `x` and `y`. The native JSON request accepts `weights` alongside `x`, `y` and optional `k`. The fitter keeps the original weight scale and uses the actual row count in GCV. Multiplying all weights by a constant scales GCV and residual variance by that factor. The model's `weights` field stores radial coefficients for ordinary SQL replay. Scoring needs no observation weights.
 
 Deviance explained compares weighted residual and null sums of squares. For adjusted R², the calculation follows `summary.gam` by taking the sample variances of residuals and deviations from the weighted response mean after multiplying each by its row's square root weight. Both ratios are NULL for a constant response. Zero weights and weighted inference (`at` with `weights`) are unsupported and raise errors.
+
+### Adjusting one smooth for ordinary predictors
+
+```sql
+CREATE TEMP TABLE adjusted AS FROM ml_stat_fit_adjusted_gam_gaussian(
+ [0,1,2,3,4,5,6,7], [0.1,1,1.3,1,0.2,-0.6,-1,-0.8],
+ [[0],[1],[0],[1],[0],[1],[0],[1]], ['group'], 5);
+SELECT parametric_intercept,model.names,model.coefficients,smooth_edf FROM adjusted;
+FROM ml_stat_score_adjusted_gam_gaussian((SELECT model FROM adjusted),
+ [2.5,2.5], [[0],[1]], ['group']);
+```
+
+The model fits one thin plate smooth and 1 to 32 unpenalized numeric columns jointly. Pass one covariate row per observation, unique nonblank column names in order, optional `k` (default 10) and optional positive prior weights. The native JSON fields are `covariates` and `names`. For `p` ordinary columns the sample size must exceed `k + p`. Encode categorical predictors before fitting and reuse the same coding at prediction time. Rank-deficient designs raise an error.
+
+`parametric_intercept` uses the smooth centered over training rows, as in `mgcv`. The nested smooth stores the offset used for prediction. Save the complete `model` to Parquet and use the adjusted scoring macro in a session with `core.sql`. Supply the same ordered names and one row of values per prediction. The scorer checks labels and dimensions, but cannot detect values swapped under unchanged labels. This interface provides coefficients, diagnostics and point predictions. Adjusted inference (`at`), interactions generated from formulas and additional smooths are unsupported.

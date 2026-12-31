@@ -35,6 +35,10 @@ COPY (FROM ml_stat_fit_weighted_gam_gaussian((SELECT xs FROM inputs),(SELECT ys 
  (SELECT list(1+(i%5)*0.4 ORDER BY i) FROM range(1,65) t(i)))) TO '$out/weighted.parquet' (FORMAT PARQUET);
 SELECT IF(scale_est=0 AND adjusted_r_squared IS NULL AND deviance_explained IS NULL,
  'Weighted constant OK',error('weighted constant')) FROM ml_stat_fit_weighted_gam_gaussian(range(6),repeat([3],6),[1,2,3,1,2,3],4);
+CREATE TEMP TABLE cov_inputs AS WITH obs AS (SELECT i,x,x+cos(i*0.8) AS a,(i%3=0)::INT AS b FROM (SELECT i,i/64.0 AS x FROM range(1,65) t(i)))
+SELECT list(x ORDER BY i) xs,list([a,b] ORDER BY i) zs,list(1+(i%5)*0.4 ORDER BY i) ws,
+ list(sin(7*x)+0.22*cos(i*2.1)+0.15*sin(i*0.7)+1.2*a-0.65*b ORDER BY i) ys FROM obs;
+COPY (FROM ml_stat_fit_adjusted_gam_gaussian((SELECT xs FROM cov_inputs),(SELECT ys FROM cov_inputs),(SELECT zs FROM cov_inputs),['a','b'],10,(SELECT ws FROM cov_inputs))) TO '$out/adjusted.parquet' (FORMAT PARQUET);
 COPY (FROM report) TO '$out/model.parquet' (FORMAT PARQUET);"
 replay() {
  cli -cmd 'SET autoinstall_known_extensions=false; SET autoload_known_extensions=false; LOAD parquet;' \
@@ -43,6 +47,15 @@ replay() {
 # R 4.3.3, mgcv 1.9-1, gam(y ~ s(x,bs='tp',k=10), method='GCV.Cp',
 # control=gam.control(mgcv.tol=1e-12)), predict on the seven points below.
 replay -c "CREATE TEMP TABLE saved AS FROM '$out/model.parquet';
+-- mgcv::gam(y ~ a + b + s(x,k=10), weights=w), same GCV controls as above.
+CREATE TEMP TABLE adj AS FROM '$out/adjusted.parquet';
+SELECT IF(abs(parametric_intercept+0.06915595473265819)<1e-7 AND abs(model.coefficients[1]-1.204539239460531)<1e-7
+ AND abs(model.coefficients[2]+0.3198881802712911)<1e-7 AND abs(edf-9.262422785982048)<1e-5
+ AND abs(smooth_edf-6.262422785982048)<1e-5 AND abs(adjusted_r_squared-0.988849184767799)<1e-7,
+ 'Adjusted summary OK',error('adjusted summary')) FROM adj;
+SELECT IF(count(*)=3 AND countif(abs(fit-expected)<1e-6)=3,'Adjusted replay OK',error('adjusted replay'))
+ FROM ml_stat_score_adjusted_gam_gaussian((SELECT model FROM adj),[-0.2,0.43,1.3],[[0.1,1],[0.73,1],[1.6,1]],['a','b'])
+ FULL JOIN (VALUES (1,-1.02575577900294),(2,0.57779810480497),(3,4.14062779728288)) ref(row_id,expected) USING(row_id);
 CREATE TEMP TABLE weighted_fit AS FROM '$out/weighted.parquet';
 SELECT IF(abs(edf-6.507609261607867)<1e-5 AND abs(gcv-0.08027938869463032)<1e-8
  AND abs(scale_est-0.07211646848548355)<1e-8 AND abs(deviance_explained-0.9285608254413898)<1e-7
@@ -69,3 +82,6 @@ reject() {
 }
 reject 'gam: invalid model' "FROM ml_stat_score_gam_gaussian((SELECT struct_update(model,weights:=[1.0]) FROM '$out/model.parquet'),[1]);"
 reject 'gam: expected finite' "FROM ml_stat_score_gam_gaussian((SELECT model FROM '$out/model.parquet'),[1,NULL]);"
+reject 'column order' "FROM ml_stat_score_adjusted_gam_gaussian((SELECT model FROM '$out/adjusted.parquet'),[1],[[1,2]],['b','a']);"
+reject 'invalid covariate rows' "FROM ml_stat_score_adjusted_gam_gaussian((SELECT model FROM '$out/adjusted.parquet'),[1],[[1]],['a','b']);"
+reject 'invalid covariate rows' "FROM ml_stat_score_adjusted_gam_gaussian((SELECT model FROM '$out/adjusted.parquet'),[1],[[NULL,1]],['a','b']);"
