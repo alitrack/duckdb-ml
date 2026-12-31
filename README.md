@@ -904,6 +904,10 @@ Predictions are hazard ratios exp(w·x) relative to the baseline (x = 0).
 Hyperparameters: `lr` (default 0.05), `max_epochs` (default 2000).
 Recalculate models with tied event or censoring times trained before the grouped Breslow fix. Earlier versions could depend on row order.
 
+### Gaussian additive regression (source build)
+
+`ml_gam_gaussian` fits one unweighted thin plate smooth with automatic GCV selection. See [input limits and portable SQL scoring](statistics/README.md#one-gaussian-thin-plate-smooth).
+
 ### Right-censored survival reports (source build)
 
 ```sql

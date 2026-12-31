@@ -7,7 +7,7 @@ Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use C
 FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
 ```
 
-The example uses DuckDB regression aggregates. The 50 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+The example uses DuckDB regression aggregates. The 51 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
 
 ```sql
 LOAD '/absolute/path/to/ml.duckdb_extension';
@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 20 macros. The complete set has 52 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 21 macros. The complete set has 54 entry points and 18 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -119,3 +119,20 @@ FROM ml_stat_power_basis('x', [-1,0.5,2], [1,4,9]);
 For `I(x^2)` pass `[2]`. The example requests three separate columns in order, corresponding to `I(x^(-1))`, `I(x^0.5)` and `I(x^2)`. Pass distinct finite numeric exponents and finite or NULL values. DuckDB computes each power in double precision. A zero exponent returns one even for NULL, following R. Omit that constant when fitting with an intercept. Other exponents propagate NULL. A negative base with a fractional power, zero with a negative power, and overflow raise an error for the batch.
 
 Use `ml_stat_formula` only for display. Supply numeric exponents directly and save the returned `exponents` with the dictionary and fitted model. Use the same variable name and column order when scoring. See the [OLS replay test](tests/power.sh). The reported last-column test applies only to the final power.
+
+## One Gaussian thin plate smooth
+
+After loading the current native build, core.sql and fit.sql, run
+
+```sql
+CREATE TEMP TABLE smooth AS FROM ml_stat_fit_gam_gaussian(
+ [0,1,2,3,4,5,6,7], [0.1,1,1.3,1,0.2,-0.6,-1,-0.8], 5);
+SELECT n,k,edf,gcv FROM smooth;
+FROM ml_stat_score_gam_gaussian((SELECT model FROM smooth), [0,2.5,7]);
+```
+
+This fits an intercept and one unweighted `s(x, bs='tp', k=...)` with Gaussian errors, identity link and second-derivative penalty. Pass aligned finite `x` and `y` lists. The native equivalent is `ml_gam_gaussian` with one JSON string containing `x`, `y` and optional `k` (default 10). Only these fields are supported. Select 3 to 64 basis functions, at most the number of distinct inputs and strictly below the row count. The dense eigensolver supports up to 512 distinct inputs and 20,000 rows. Larger or numerically deficient designs raise errors.
+
+The solver retains the largest absolute cubic-kernel eigenvalues, removes the constant and linear constraints from the penalized part and minimizes generalized cross-validation by a log grid and local refinement including both limiting fits. `edf` includes the intercept. Numerically affine responses use the unpenalized line. The search may select a different minimum from other optimizers. Only point predictions are supported. No weights, multiple smooths, REML, confidence bands or other families are implemented here.
+
+Save the typed `model` with `COPY smooth TO 'smooth.parquet' (FORMAT PARQUET)`. In a new session load `core.sql`, restore `smooth` with `CREATE TEMP TABLE smooth AS FROM 'smooth.parquet'` and repeat the scoring query. Scoring uses SQL only, with linear continuation outside the observed range. See [the independent replay test](tests/gam.sh).

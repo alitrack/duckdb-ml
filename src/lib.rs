@@ -96,6 +96,7 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     con.register_scalar_function::<scalar::KmTrainFn>("ml_km_train")?;
     con.register_scalar_function::<portable::FineGray>("ml_fine_gray")?;
     con.register_scalar_function::<portable::GrayTest>("ml_gray_test")?;
+    con.register_scalar_function::<portable::GamGaussian>("ml_gam_gaussian")?;
     con.register_scalar_function::<portable::LogRank>("ml_logrank")?;
     con.register_scalar_function::<portable::KmSummary>("ml_km_summary")?;
     con.register_scalar_function::<portable::CoxSummary>("ml_cox_summary")?;
