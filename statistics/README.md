@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 34 macros. The complete set has 73 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 35 macros. The complete set has 74 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -457,3 +457,27 @@ are deletion diagnostics. `qq_rank` orders standardized residuals from one, brea
 by row ID. The renderer supplies theoretical quantiles. Use trusted outputs in their
 original order. Checks for increasing positive IDs, lengths and finite values cannot
 detect a same-length substitution from a different fit. No refitting or rendering occurs.
+
+## Bivariate Granger F test
+
+`ml_stat_granger(cause, effect, lag_order)` tests whether past values of the first
+series improve linear prediction of the second given its own history. Swap inputs to
+test the opposite direction. Load `core.sql` and `fit.sql` with a matching `ml` build.
+
+```sql
+CREATE TEMP TABLE series AS SELECT list(x ORDER BY i) AS a,list(y ORDER BY i) AS b
+FROM (SELECT i,cos(i*.7)+i%4+((i*i+11*i)%53)/41 AS x,((i*i+7*i)%37)/19+sin(i)+i%9+0.3*cos((i-1)*.7) AS y FROM range(203) t(i));
+SELECT * EXCLUDE(report) FROM ml_stat_granger((SELECT a[:100] FROM series),(SELECT b[:100] FROM series),2);
+```
+
+Pass finite, equally spaced series aligned on the same unique time key. Lists have no
+time metadata, so check for gaps and duplicates before aggregation. Missing values are
+rejected. Choose an integer order k from 1 to 32 (at most 64 lag columns), with more
+than 3k + 1 observations. Both models use the same final n − k rows. The unrestricted
+OLS regression includes an intercept, effect lags 1 through k and cause lags 1 through k.
+`ml_ols_summary` tests the last k slopes jointly against zero. `report` retains that fit.
+`n_used`, `df1` and `df2` equal n − k, k and n − 3k − 1. `f_statistic` and `p_value`
+use the classical partial F test. Singular or numerically perfect fits can fail.
+Check stationarity, lag choice and residual assumptions separately. Predictive evidence
+alone cannot establish a causal mechanism. This interface excludes multivariate VAR
+restrictions, bootstrap inference and automatic differencing.
