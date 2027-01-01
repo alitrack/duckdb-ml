@@ -7,7 +7,7 @@ Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use C
 FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
 ```
 
-The example uses DuckDB regression aggregates. The 57 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+The example uses DuckDB regression aggregates. The 58 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
 
 ```sql
 LOAD '/absolute/path/to/ml.duckdb_extension';
@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 34 macros. The complete set has 72 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 34 macros. The complete set has 73 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -440,3 +440,20 @@ MASS step score is `n ln(RSS/n) + 2 (p+1)` with p slopes. It omits constants use
 full Gaussian AIC. Logistic uses native AIC and Cox uses minus twice the partial log likelihood
 plus twice the slope count. Coefficient tests are conditional on the chosen model and do
 not account for the search. This function does not load serialized models or register a fit.
+
+## OLS diagnostic plot data
+
+Save `row_ids` and `report` together from one `ml_stat_fit_ols` result in a single-row
+`fit` table. With just `core.sql`, JSON and the saved table, run
+
+```sql
+FROM ml_stat_ols_plot((SELECT row_ids FROM fit),(SELECT report FROM fit));
+```
+
+`row_id` is the original one-based input position, including gaps for exclusions.
+Use `fitted` with `residual` or `scale_location` (square root of absolute standardized
+residual), and `leverage` with `rstandard` and `cooks_distance`. `rstudent` and `dffits`
+are deletion diagnostics. `qq_rank` orders standardized residuals from one, breaking ties
+by row ID. The renderer supplies theoretical quantiles. Use trusted outputs in their
+original order. Checks for increasing positive IDs, lengths and finite values cannot
+detect a same-length substitution from a different fit. No refitting or rendering occurs.
