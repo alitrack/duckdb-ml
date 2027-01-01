@@ -219,6 +219,7 @@ fn encode(
 mod design;
 pub(in crate::portable) mod diagnostics;
 pub(in crate::portable) mod explain;
+mod gvif;
 pub(in crate::portable) mod logit;
 pub(in crate::portable) mod ols;
 pub(in crate::portable) mod resampling;

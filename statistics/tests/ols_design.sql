@@ -15,3 +15,18 @@ SELECT IF(tested_block=3 AND block_f.df1=2 AND block_f.df2=305
  'Factor OK',error('OLS factor mismatch')) FROM adjusted;
 SELECT IF(abs(estimates[2].estimate-2.1)<1e-10 AND abs(block_f.statistic-49)<1e-9,
  'Simple OK',error('simple mismatch')) FROM ml_stat_fit_ols(['x'],[[]],[[1],[2],[3],[4],[5]],[2,5,5,8,11]);
+
+-- Saturated 3 x 2 design. Independent cell variances are proportional to
+-- 1 for OLS and 10/(events*(10-events)) for log odds. Transform to contrasts.
+CREATE TEMP TABLE cells AS SELECT list([i//10%3,i//30] ORDER BY i) AS xs,
+ list((i%10<[1, 2, 4, 5, 7, 8][1+i//10])::INT ORDER BY i) AS ys FROM range(60) t(i);
+CREATE TEMP TABLE inflation AS FROM ml_stat_fit_ols(['g','h'],[['0', '1', '2'],['0', '1']],
+ (SELECT xs FROM cells),(SELECT ys FROM cells),[['g','h']],gvif0 := true);
+WITH blocks AS (SELECT (report->'gvif')::STRUCT(block_id INT,df INT,gvif DOUBLE,adjusted DOUBLE)[] AS terms0 FROM inflation)
+SELECT IF((SELECT (report->'gvif') IS NULL FROM fullfit)
+ AND list_transform(terms0,lambda t:t.block_id)=[1,2,3]
+ AND list_transform(terms0,lambda t:t.df)=[2,1,2]
+ AND abs(terms0[1].gvif-4.0)<1e-9 AND abs(terms0[1].adjusted-1.4142135623730951)<1e-9
+ AND abs(terms0[2].gvif-3.0)<1e-9 AND abs(terms0[2].adjusted-1.7320508075688772)<1e-9
+ AND abs(terms0[3].gvif-8.0)<1e-9 AND abs(terms0[3].adjusted-1.681792830507429)<1e-9
+ ,'Term GVIF OK',error('GVIF mismatch')) FROM blocks;

@@ -350,3 +350,32 @@ The grid only selects where to report the band. Save `pairs` for offline use.
 p-value and `holm`, `bonferroni` and `bh_fdr` across all m shape tests. Use Holm for family-wise
 error control. BH targets false discovery rate under independence or appropriate positive dependence,
 which shared groups need not satisfy. The tests and bands have separate error guarantees.
+
+## Term-level collinearity diagnostics
+
+With the matching `ml` build, load `methods/design.sql` and `methods/ols_fit.sql` or
+`methods/logit_fit.sql`. Pass `gvif0 := true` to `ml_stat_fit_ols` or `ml_stat_fit_logit`
+for at least two terms. The default leaves `report` unchanged.
+
+```sql
+CREATE TEMP TABLE cells AS SELECT list([i//10%3,i//30] ORDER BY i) AS xs,
+ list((i%10<[1, 2, 4, 5, 7, 8][1+i//10])::INT ORDER BY i) AS ys FROM range(60) t(i);
+CREATE TEMP TABLE inflation AS FROM ml_stat_fit_ols(['g','h'],[['0', '1', '2'],['0', '1']],
+ (SELECT xs FROM cells),(SELECT ys FROM cells),[['g','h']],gvif0 := true);
+SELECT unnest((report->'gvif')::STRUCT(block_id INT,df INT,gvif DOUBLE,adjusted DOUBLE)[]) AS term FROM inflation;
+```
+
+Match `block_id` to `term_map` for the main effects and interactions. The example gives
+GVIFs of 4, 3 and 8 for g, h and their interaction. For a term with d slope columns,
+`adjusted` is GVIF raised to 1/(2d). For d = 1 the raw OLS value equals the column VIF,
+while the adjusted value is its square root. Compare thresholds on the intended scale.
+These are term-wise diagnostics. Changing reference levels with interactions can change
+the subspaces being compared. Interpret results in the context of the chosen coding.
+
+The calculation uses the model-based slope covariance C of the full fit, excluding the
+intercept. For block B and complement H, GVIF = det(C_BB) det(C_HH) / det(C).
+Logistic fits use the fitted information matrix. Raw JSON callers of `ml_ols_summary`,
+`ml_ols_diagnostics` and `ml_logit_summary` may supply `gvif_blocks` with one integer per
+numeric design column in order, e.g. `[1,1,2,3,3]`. IDs start at 1 and each next ID must
+repeat or increase by one. Encode categories before supplying IDs. Save the report and
+term map for later display. The prediction artifact alone omits these diagnostics.

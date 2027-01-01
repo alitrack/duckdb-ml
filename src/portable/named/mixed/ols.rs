@@ -25,6 +25,7 @@ pub(super) fn solve(
 ) -> Res<(Fit, Option<super::diagnostics::Geometry>)> {
     let (design, width) = ols_design(json)?;
     let Design {
+        gvif_blocks,
         columns,
         rules,
         missing,
@@ -141,6 +142,9 @@ pub(super) fn solve(
         "rules": rules,
         "missing_cells": missing
     });
+    if let Some(ids) = gvif_blocks {
+        report["gvif"] = super::gvif::compute(&ids, factors.transpose())?;
+    }
     if let Some(k) = width {
         // For the last k normalized coefficients, Cov(b_tail)/sigma² = A Aᵀ
         // where A contains the last k rows of V diag(1/s). Thin QR of Aᵀ
@@ -253,5 +257,34 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("rank deficient"));
+    }
+}
+#[test]
+fn validates_blocks_and_excludes_intercept() {
+    let mut req =
+        json!({"columns":["a","b"],"rows":[[0,0],[0,1],[1,0],[1,1],[2,1]],"target":[0,1,2,4,3]});
+    let fit = |v: &Value| fit_ols(&v.to_string()).map(|f| f.report);
+    assert!(fit(&req).unwrap().get("gvif").is_none());
+    for bad in [
+        json!([]),
+        json!([1]),
+        json!([1, 1]),
+        json!([1, 3]),
+        json!([0, 1]),
+        json!([1, 2, 3]),
+        Value::Null,
+    ] {
+        req["gvif_blocks"] = bad;
+        assert!(fit(&req).is_err());
+    }
+    req["gvif_blocks"] = json!([1, 2]);
+    let r = fit(&req).unwrap();
+    for j in 0..2 {
+        assert!(
+            (r["gvif"][j]["gvif"].as_f64().unwrap()
+                - r["coefficients"][j + 1]["vif"].as_f64().unwrap())
+            .abs()
+                < 1e-10
+        );
     }
 }

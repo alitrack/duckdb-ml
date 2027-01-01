@@ -19,6 +19,12 @@ struct Request {
     f_last: Option<usize>,
     #[serde(default)]
     slope_cov: bool,
+    #[serde(default, deserialize_with = "blocks")]
+    gvif_blocks: Option<Vec<usize>>,
+}
+
+fn blocks<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<usize>>, D::Error> {
+    Vec::deserialize(d).map(Some)
 }
 
 // Center differences from an observed value first, to retain small variations.
@@ -37,6 +43,7 @@ pub(super) fn center(v: &mut DVector<f64>) -> Res<f64> {
 pub(super) struct Design {
     pub columns: Vec<String>,
     pub rules: Vec<Rule>,
+    pub gvif_blocks: Option<Vec<usize>>,
     pub missing: usize,
     pub terms: Vec<String>,
     pub y: DVector<f64>,
@@ -81,6 +88,16 @@ pub(super) fn logit_design(json: &str) -> Res<(Design, Option<usize>, bool)> {
 }
 
 fn prepare_design(r: Request, algo: &str) -> Res<Design> {
+    if let Some(ids) = &r.gvif_blocks {
+        if !r.categorical.is_empty()
+            || ids.len() != r.columns.len()
+            || ids.first() != Some(&1)
+            || ids.last() == Some(&1)
+            || ids.windows(2).any(|w| w[1] < w[0] || w[1] - w[0] > 1)
+        {
+            return Err("gvif_blocks requires numeric design columns with consecutive term IDs starting at 1 and at least two terms".into());
+        }
+    }
     let n = r.rows.len();
     if n != r.target.len() {
         return Err("target length mismatch".into());
@@ -133,6 +150,7 @@ fn prepare_design(r: Request, algo: &str) -> Res<Design> {
         x.set_column(j, &(col / scales[j]));
     }
     Ok(Design {
+        gvif_blocks: r.gvif_blocks,
         columns: input.columns,
         rules,
         missing,

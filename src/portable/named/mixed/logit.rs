@@ -51,6 +51,7 @@ fn check_overlap(x: &DMatrix<f64>, r: &DVector<f64>) -> Res<()> {
 
 fn summarize(d: Design, limit: usize, cov: bool) -> Res<Fit> {
     let Design {
+        gvif_blocks,
         columns,
         rules,
         missing,
@@ -120,6 +121,11 @@ fn summarize(d: Design, limit: usize, cov: bool) -> Res<Fit> {
         // Require a small undamped Newton step, not just a flat likelihood.
         if step.amax() <= 1e-12 * root && score.amax() <= 1e-12 * root {
             check_overlap(&x, &residual)?;
+            // Work before the change of units. Diagonal scaling cancels in GVIF.
+            let inflation = gvif_blocks
+                .as_ref()
+                .map(|ids| super::gvif::compute(ids, factors.rows(1, p).transpose()))
+                .transpose()?;
             // Apply the same change of units to beta and its covariance factor.
             let mut beta = b.component_div(&scales.clone().insert_row(0, root));
             let shift = means.dot(&beta.rows(1, p));
@@ -174,6 +180,9 @@ fn summarize(d: Design, limit: usize, cov: bool) -> Res<Fit> {
                 "mcfadden_r_squared": lr/(2.*null_loss), "lr_chi2": lr, "lr_p_value": lr_p,
                 "fitted": fitted.as_slice(), "columns": columns, "rules": rules, "missing_cells": missing
             });
+            if let Some(v) = inflation {
+                report["gvif"] = v;
+            }
             if cov {
                 let slopes = factors.rows(1, p);
                 let v = slopes * slopes.transpose();
@@ -226,6 +235,7 @@ pub(super) fn fit_logit(json: &str) -> Res<Fit> {
         None
     } else {
         let prefix = Design {
+            gvif_blocks: None,
             columns: d.columns[..keep].to_vec(),
             rules: Vec::new(), // no reduced artifact is exported
             missing: 0,        // private reduced report is discarded

@@ -1,5 +1,5 @@
 -- Load design.sql and a trusted ml build first. Test the final term as one block.
-CREATE OR REPLACE TEMP MACRO ml_stat_fit_logit(names0,levels0,rows0,outcomes0,pairs0 := []) AS TABLE
+CREATE OR REPLACE TEMP MACRO ml_stat_fit_logit(names0,levels0,rows0,outcomes0,pairs0 := [],gvif0 := false) AS TABLE
 WITH encoded AS MATERIALIZED (FROM ml_stat_fit_design(names0,levels0,rows0,pairs0)),
 aligned AS MATERIALIZED (
  SELECT *,len(list_filter(term_map,lambda t:t.block_id=term_map[-1].block_id)) AS width0,
@@ -9,7 +9,9 @@ aligned AS MATERIALIZED (
 ), fitted AS MATERIALIZED (
  SELECT *,CASE WHEN list_count(y)<>len(y) OR len(list_filter(y,lambda v:v NOT IN (0,1)))>0
  THEN error('logit: expected complete binary outcomes')
- ELSE ml_logit_summary(json_object('columns',columns,'rows',features,'target',y,'lr_last',width0)::VARCHAR)::JSON END AS report
+ ELSE ml_logit_summary(json_merge_patch(json_object('columns',columns,'rows',features,'target',y,'lr_last',width0),
+ CASE WHEN gvif0 THEN json_object('gvif_blocks',list_transform(term_map,lambda t:t.block_id))
+ ELSE json_object() END)::VARCHAR)::JSON END AS report
  FROM aligned
 ), parsed AS MATERIALIZED (
  SELECT *, (report->'coefficients')::STRUCT(term VARCHAR[],estimate DOUBLE,std_error DOUBLE,

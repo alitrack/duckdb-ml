@@ -1,5 +1,5 @@
 -- Requires design.sql and ml_ols_diagnostics supporting f_last.
-CREATE OR REPLACE TEMP MACRO ml_stat_fit_ols(names0,levels0,rows0,outcomes0,pairs0 := []) AS TABLE
+CREATE OR REPLACE TEMP MACRO ml_stat_fit_ols(names0,levels0,rows0,outcomes0,pairs0 := [],gvif0 := false) AS TABLE
 WITH encoded AS MATERIALIZED (FROM ml_stat_fit_design(names0,levels0,rows0,pairs0)),
 aligned AS MATERIALIZED (
  SELECT *,len(list_filter(term_map,lambda t:t.block_id=term_map[-1].block_id)) AS width0,
@@ -9,7 +9,9 @@ aligned AS MATERIALIZED (
 ), fitted AS MATERIALIZED (
  SELECT *,CASE WHEN list_count(y)<>len(y) OR len(list_filter(y,lambda v:NOT isfinite(v)))>0
  THEN error('ols: expected finite outcomes')
- ELSE ml_ols_diagnostics(json_object('columns',columns,'rows',features,'target',y,'f_last',width0)::VARCHAR)::JSON END AS result
+ ELSE ml_ols_diagnostics(json_merge_patch(json_object('columns',columns,'rows',features,'target',y,'f_last',width0),
+ CASE WHEN gvif0 THEN json_object('gvif_blocks',list_transform(term_map,lambda t:t.block_id))
+ ELSE json_object() END)::VARCHAR)::JSON END AS result
  FROM aligned
 ), parsed AS MATERIALIZED (
  SELECT *,result->'report' AS report,(result->'$.interval_model.geometry')::STRUCT(
