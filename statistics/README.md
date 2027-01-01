@@ -406,3 +406,37 @@ of R `AIC(lm(...))`, which differs from `extractAIC` used for stepwise selection
 Compare lower scores only within a compatible likelihood on the same outcome and subject IDs.
 For Cox keep the risk sets and tie method fixed. Equal row counts alone cannot establish this.
 The macro checks required summary fields and assumes a trusted report from a supported fit.
+
+## Stepwise AIC for numeric predictors
+
+Load the matching `ml` build. `ml_step_aic` takes a JSON string and returns a JSON string.
+This example starts with b and c, adds a, then removes c and b.
+
+```sql
+CREATE TEMP TABLE step_data AS SELECT list([i%7,i%11,i%3] ORDER BY i) AS xs,
+ list(2*(i%7)+(i*i%17)/3.0 ORDER BY i) AS y,
+ list((((37*i+i*i)%101)<12+12*(i%7))::INT ORDER BY i) AS z,
+ list((i*7)%23+1+2*(i%7) ORDER BY i) AS t,
+ list((i%5!=0)::INT ORDER BY i) AS e FROM range(1,101) r(i);
+SELECT ml_step_aic(json_object('family','ols','direction','both','columns',['a','b','c'],'rows',xs,'target',y,'start',['b','c'])::VARCHAR)::JSON AS result FROM step_data;
+```
+
+Use `family` = `ols`, `logit` (binary 0/1) or `cox` (event 0/1 in `target`, positive
+`time` array, `ties` = `breslow` by default or `efron`). Supply the same complete rows
+for every candidate. Each of 1–32 numeric columns is one independently selectable term.
+Use more rows than the number of candidate columns plus one. Grouped factors, hierarchy
+constraints, weights and mandatory predictors are outside this interface.
+
+`direction` accepts `forward`, `backward` or `both`. `columns` defines the upper scope.
+Omitting `start` starts with all columns, so forward makes no additions. Use `start: []`
+in the JSON to start empty. At each step the best single move must lower `score` by more
+than 1e-9. Near ties favor deletions then input order. A failed candidate fit or a search
+requiring over 100 moves raises an error. This greedy search can miss the global optimum.
+
+`path` records accepted models, starting with the initial fit. `selected` gives design order.
+`drop1` lists each single deletion from the final fit and its change in score. `report` is
+the final fit summary, or a minimal null-model summary for an empty selection. For OLS the
+MASS step score is `n ln(RSS/n) + 2 (p+1)` with p slopes. It omits constants used by the
+full Gaussian AIC. Logistic uses native AIC and Cox uses minus twice the partial log likelihood
+plus twice the slope count. Coefficient tests are conditional on the chosen model and do
+not account for the search. This function does not load serialized models or register a fit.

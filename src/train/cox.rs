@@ -236,6 +236,16 @@ fn scan(
     Ok((ll, g, h))
 }
 
+pub(crate) fn null_loglik(
+    x: &[Vec<f64>],
+    time: &[f64],
+    event: &[f64],
+    ties: Ties,
+) -> Result<f64, String> {
+    let order = validate(x, time, event)?;
+    Ok(evaluate(x, time, event, &order, &[], ties, false)?.0)
+}
+
 pub fn summary(x: &[Vec<f64>], time: &[f64], event: &[f64]) -> Result<serde_json::Value, String> {
     summary_with_ties(x, time, event, Ties::Breslow)
 }
