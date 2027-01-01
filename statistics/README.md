@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 35 macros. The complete set has 74 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 36 macros. The complete set has 75 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -457,6 +457,29 @@ are deletion diagnostics. `qq_rank` orders standardized residuals from one, brea
 by row ID. The renderer supplies theoretical quantiles. Use trusted outputs in their
 original order. Checks for increasing positive IDs, lengths and finite values cannot
 detect a same-length substitution from a different fit. No refitting or rendering occurs.
+
+## Augmented Dickey-Fuller unit root test
+
+`ml_stat_adf(series, differences0 := 0, lag0 := NULL)` tests a unit root
+against trend stationarity. Supply a finite, equally spaced list in time order.
+Apply zero, one or two differences before testing. For the resulting length N,
+set k explicitly (0 to 62) or use the default `trunc(pow(N-1,1.0/3))`.
+The fit requires N > 2k + 4 and a full-rank design with nonzero residual variance.
+
+```sql
+CREATE TEMP TABLE walk AS
+SELECT i,sum((i*i+3*i)%101-50) OVER (ORDER BY i) AS y FROM range(100) t(i);
+FROM ml_stat_adf((SELECT list(y ORDER BY i) FROM walk));
+```
+
+This gives k = 4, 95 fitted rows, statistic −2.556412 and P ≈ 0.346142.
+The OLS regression includes an intercept, time, the lagged level and k lagged
+first differences. The level t statistic uses Dickey-Fuller critical values
+(Banerjee et al., 1993, Table 4.2, p. 103), interpolated first at N−1 and then
+at the statistic as in `tseries::adf.test`. Sample sizes outside the grid use
+the nearest endpoint. `p_range` reports `below` for P < 0.01 and `above` for
+P > 0.99, with `p_value` clipped to the indicated bound. Otherwise it returns
+`within`. This procedure uses a fixed lag count throughout the regression.
 
 ## Bivariate Granger F test
 

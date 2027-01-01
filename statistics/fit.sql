@@ -14,3 +14,4 @@
 .read methods/cox_calibration.sql
 .read methods/gam_fit.sql
 .read methods/granger.sql
+.read methods/adf.sql
