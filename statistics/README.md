@@ -7,7 +7,7 @@ Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use C
 FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
 ```
 
-The example uses DuckDB regression aggregates. The 56 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+The example uses DuckDB regression aggregates. The 57 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
 
 ```sql
 LOAD '/absolute/path/to/ml.duckdb_extension';
@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 34 macros. The complete set has 71 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 34 macros. The complete set has 72 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -379,3 +379,30 @@ Logistic fits use the fitted information matrix. Raw JSON callers of `ml_ols_sum
 numeric design column in order, e.g. `[1,1,2,3,3]`. IDs start at 1 and each next ID must
 repeat or increase by one. Encode categories before supplying IDs. Save the report and
 term map for later display. The prediction artifact alone omits these diagnostics.
+
+## Compare regression fits on the same observations
+
+`ml_stat_criteria(report)` reads the JSON `report` from `ml_stat_fit_ols`, `ml_stat_fit_logit`
+or `ml_stat_fit_cox`. Keep the unmodified report. A scoring model alone lacks fit statistics.
+With the matching extension and both SQL loaders, run
+
+```sql
+CREATE TEMP TABLE fit AS FROM ml_stat_fit_ols(['x'],[[]],[[1],[2],[3],[4],[5]],[2,5,5,8,11]);
+SELECT ml_stat_criteria(report) AS metrics FROM fit;
+```
+
+The result includes `family`, `ties`, `n`, `bic_n`, `parameters`, `log_likelihood`, `aic` and `bic`.
+For saved reports, only `core.sql` and DuckDB JSON support are needed. No refit occurs.
+
+| Family | Likelihood | Parameters counted | BIC sample size |
+|---|---|---|---|
+| OLS | Gaussian ML with variance RSS/n and the normalizing constant | Slopes, intercept and variance | Fitted rows |
+| Binary logistic | Bernoulli | Slopes and intercept | Fitted rows |
+| Cox | Partial likelihood with the reported tie method | Slopes | Observed events |
+
+AIC uses `-2 log L + 2 k`. BIC uses `-2 log L + k ln(bic_n)`. Logistic results reuse the
+native scores after checking consistency. Gaussian results follow the full likelihood convention
+of R `AIC(lm(...))`, which differs from `extractAIC` used for stepwise selection.
+Compare lower scores only within a compatible likelihood on the same outcome and subject IDs.
+For Cox keep the risk sets and tie method fixed. Equal row counts alone cannot establish this.
+The macro checks required summary fields and assumes a trusted report from a supported fit.

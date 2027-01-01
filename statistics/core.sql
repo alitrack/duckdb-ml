@@ -22,3 +22,4 @@
 .read methods/poly.sql
 .read methods/power.sql
 .read methods/gam_score.sql
+.read methods/criteria.sql
