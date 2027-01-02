@@ -71,6 +71,7 @@ pub unsafe fn ml_init(con: Connection) -> Result<(), Box<dyn Error>> {
     con.register_scalar_function::<portable::OlsIntervals>("ml_ols_intervals")?;
     con.register_scalar_function::<portable::StepAic>("ml_step_aic")?;
     con.register_scalar_function::<portable::Ses>("ml_ses")?;
+    con.register_scalar_function::<portable::TCritical>("ml_t_critical")?;
     con.register_scalar_function::<portable::VarStability>("ml_var_stability")?;
     con.register_scalar_function::<portable::VarWidths>("ml_var_widths")?;
     con.register_scalar_function::<portable::VarDynamics>("ml_var_dynamics")?;

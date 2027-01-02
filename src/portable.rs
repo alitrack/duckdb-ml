@@ -312,6 +312,27 @@ scalar!(StepAic, 1, step_aic);
 mod ses;
 use ses::ses;
 scalar!(Ses, 1, ses);
+
+// Save two-sided critical values at fit time for offline interval forecasts.
+fn t_critical(raw: &str, _: &str) -> Res<String> {
+    use statrs::distribution::{ContinuousCDF, StudentsT};
+    let df: u32 = raw.parse()?;
+    let t = StudentsT::new(0., 1., f64::from(df))?;
+    Ok(serde_json::to_string(&[
+        t.inverse_cdf(0.9),
+        t.inverse_cdf(0.975),
+    ])?)
+}
+scalar!(TCritical, 1, t_critical);
+
+#[test]
+fn student_critical_values() {
+    let q: [f64; 2] = serde_json::from_str(&t_critical("1", "").unwrap()).unwrap();
+    assert!((q[0] - 3.07768353717525).abs() < 1e-10);
+    assert!((q[1] - 12.7062047361747).abs() < 1e-10);
+    assert!(t_critical("0", "").is_err());
+    assert!(t_critical("1.5", "").is_err());
+}
 mod var;
 use var::stability;
 scalar!(VarStability, 1, stability);

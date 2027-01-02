@@ -26,3 +26,4 @@
 .read methods/ols_plot.sql
 .read methods/var_score.sql
 .read methods/ses_score.sql
+.read methods/baseline.sql

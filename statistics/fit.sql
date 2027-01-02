@@ -20,3 +20,4 @@
 .read methods/var_interval.sql
 .read methods/var_dynamics.sql
 .read methods/ses_fit.sql
+.read methods/mean_fit.sql

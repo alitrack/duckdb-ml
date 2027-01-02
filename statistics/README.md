@@ -7,7 +7,7 @@ Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use C
 FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
 ```
 
-The example uses DuckDB regression aggregates. The 62 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+The example uses DuckDB regression aggregates. The 64 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
 
 ```sql
 LOAD '/absolute/path/to/ml.duckdb_extension';
@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 44 macros. The complete set has 85 entry points and 21 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 45 macros. The complete set has 88 entry points and 21 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -457,6 +457,37 @@ are deletion diagnostics. `qq_rank` orders standardized residuals from one, brea
 by row ID. The renderer supplies theoretical quantiles. Use trusted outputs in their
 original order. Checks for increasing positive IDs, lengths and finite values cannot
 detect a same-length substitution from a different fit. No refitting or rendering occurs.
+
+## Mean, naive and seasonal naive forecasts
+
+Use regularly spaced observations in time order. Leave NULL slots in place.
+All other values must be finite. Both fits return aligned `fitted` and
+`residuals` lists, `n_used` and a portable `model`.
+
+```sql
+CREATE TEMP TABLE baselines AS
+FROM ml_stat_fit_naive([1,2,NULL,4,5,NULL], 2)
+UNION ALL FROM ml_stat_fit_mean([1,2,NULL,4,5,NULL]);
+SELECT b.model.kind AS method, p.* FROM baselines b,
+LATERAL ml_stat_forecast_baseline(b.model, 6) p ORDER BY method, horizon;
+```
+
+* `core.sql` supports naive fitting and replay of both methods. Omit the
+  positive integer period for a random walk (period 1). Each phase uses
+  its last observed value. The example repeats 5, 4. A row without prior
+  history in its phase has a NULL fit. Each phase needs an observation,
+  and at least one error pair must exist overall. `n_used` counts these
+  pairs. Gaussian intervals use their root mean square error multiplied
+  by `sqrt(ceil(h / period))`. Missing slots do not add extra forecast steps.
+* Mean fitting also needs `fit.sql` and `ml`. The fit at every slot is the
+  full sample mean. `n_used` counts nonmissing values (at least two).
+  For independent normal observations the prediction scale is the sample
+  standard deviation times `sqrt(1 + 1/n_used)`. The model stores Student t
+  critical values from `ml_t_critical` for `n_used - 1` degrees of freedom.
+
+Save the model column as Parquet for offline replay. Horizons are integers
+from 1 through 10000. Intervals are pointwise at 80% and 95%. These
+baselines omit drift, transformations and bootstrap simulation.
 
 ## Simple exponential smoothing
 
