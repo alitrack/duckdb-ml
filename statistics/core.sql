@@ -27,3 +27,4 @@
 .read methods/var_score.sql
 .read methods/ses_score.sql
 .read methods/baseline.sql
+.read methods/sma.sql

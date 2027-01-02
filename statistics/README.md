@@ -7,7 +7,7 @@ Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use C
 FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
 ```
 
-The example uses DuckDB regression aggregates. The 64 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+The example uses DuckDB regression aggregates. The 68 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
 
 ```sql
 LOAD '/absolute/path/to/ml.duckdb_extension';
@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 45 macros. The complete set has 88 entry points and 21 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 45 macros. The complete set has 91 entry points and 22 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -457,6 +457,36 @@ are deletion diagnostics. `qq_rank` orders standardized residuals from one, brea
 by row ID. The renderer supplies theoretical quantiles. Use trusted outputs in their
 original order. Checks for increasing positive IDs, lengths and finite values cannot
 detect a same-length substitution from a different fit. No refitting or rendering occurs.
+
+## Recursive simple moving averages
+
+Load `core.sql` for all three operations. Pass an evenly spaced series in
+chronological order with finite values and no missing slots.
+
+```sql
+CREATE TEMP TABLE sample_sma AS SELECT [1,2,4,3,5,4] AS obs;
+CREATE TEMP TABLE chosen AS
+SELECT s.obs,o.width FROM sample_sma s,
+LATERAL ml_stat_sma_order(s.obs,3) o WHERE o.selected;
+CREATE TEMP TABLE smooth_fit AS
+SELECT f.* FROM chosen c,LATERAL ml_stat_fit_sma(c.obs,c.width) f;
+FROM ml_stat_forecast_sma((SELECT model FROM smooth_fit),4);
+```
+
+`ml_stat_sma_order(y,K)` compares widths 1 through K on the same n-K
+one-step targets. Each forecast uses only the preceding observations.
+Choose minimum RMSE, breaking exact ties in favor of smaller widths. This
+score measures selection performance on the given series. Reserve a separate
+holdout to evaluate the chosen model. The search rejects more than 100 million
+window elements, counted as `(n-K)*K*(K+1)/2`.
+
+Skip selection for a known width. Widths and K must be integers in 1..n-1.
+`ml_stat_fit_sma(y,k)` returns aligned fits and residuals with k leading NULLs,
+`n_used = n-k` and a portable model storing the last k values oldest first.
+Each step appends the forecast and drops the oldest value. The example selects
+width 2 and predicts 4.5, 4.25, 4.375 and 4.3125. Replay accepts an integer
+horizon in 1..10000. It returns point predictions only. This method uses no
+backcasting or information criterion.
 
 ## Mean, naive and seasonal naive forecasts
 
