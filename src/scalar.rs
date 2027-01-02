@@ -399,13 +399,9 @@ impl VArrowScalar for Iv2SlsFn {
                 Some(s) if !s.is_empty() => parse_f64_matrix(s)?,
                 _ => vec![],
             };
-            let r = crate::train::iv::two_stage_ls(&exposure, &instrument, &outcome, &covariates)?;
-            let json = serde_json::json!({
-                "beta": r.beta, "se": r.se, "t_stat": r.t_stat, "p_value": r.p_value,
-                "f_stat": r.f_stat, "n": r.n, "n_instruments": r.n_instruments,
-            })
-            .to_string();
-            results.push(json);
+            let fit =
+                crate::train::iv::two_stage_fit(&exposure, &instrument, &outcome, &covariates)?;
+            results.push(serde_json::to_string(&fit)?);
         }
         Ok(Arc::new(StringArray::from(results)))
     }
@@ -868,6 +864,13 @@ mod tests {
         for (i, expected) in [11.0 / 9.0, -11.0 / 9.0].into_iter().enumerate() {
             let v: serde_json::Value = serde_json::from_str(values.value(i)).unwrap();
             assert!((v["beta"].as_f64().unwrap() - expected).abs() < 1e-12);
+            assert_eq!(v["df_residual"], 4);
+            assert_eq!(v["coefficients"][0]["term"], "intercept");
+            let x = &v["coefficients"][1];
+            assert_eq!(x["term"], "exposure");
+            assert_eq!(x["estimate"], v["beta"]);
+            assert_eq!(x["std_error"], v["se"]);
+            assert_eq!(x["p_value"], v["p_value"]);
         }
         assert!(Iv2SlsFn::invoke(&(), batch(Some("bad"))).is_err());
         assert!(Iv2SlsFn::invoke(&(), batch(None)).is_err());

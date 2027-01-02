@@ -550,7 +550,9 @@ FROM (VALUES (1, '[1,2,1,6,5,7]'), (2, '[7,5,6,1,2,1]')) AS groups(id,y)
 ORDER BY id;
 ```
 
-The exposure coefficients are approximately +1.2222 and −1.2222. Each JSON result reports `beta`, `se`, `t_stat`, `p_value`, first-stage `f_stat`, `n` and `n_instruments`. Earlier builds could repeat the first fit across a batch. Recompute analyses that supplied multiple models in one query. A single fit with many observations does not use that batching path.
+The exposure coefficients are approximately +1.2222 and −1.2222. Each JSON result reports `beta`, `se`, `t_stat`, `p_value`, first-stage `f_stat`, `n` and `n_instruments`. The same fit returns `df_residual`, `residual_std_error`, `r_squared`, `adj_r_squared` and a `coefficients` array ordered as `intercept`, `exposure`, then `covariate_1` onwards in input order. Each term includes `estimate`, `std_error`, `t_stat`, two-sided `p_value`, and approximate 95% normal limits `conf_low` and `conf_high` (estimate ± 1.96 standard errors). Tests use residual degrees of freedom and homoskedastic standard errors. Residuals use observed exposure. R² may be negative and both R² fields are null for constant outcomes. Zero standard errors yield null tests in the array. The legacy top-level t and p fields retain their 0 and 1 fallback for zero exposure standard error.
+
+Earlier builds could repeat the first fit across a batch. Recompute analyses that supplied multiple models in one query. A single fit with many observations does not use that batching path.
 
 ## OLS inference (v0.4.0)
 

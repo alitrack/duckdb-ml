@@ -146,6 +146,7 @@ pub(crate) fn chi2_sf(x: f64, df: usize) -> f64 {
 // Individual-level 2SLS
 // ---------------------------------------------------------------------------
 
+#[derive(serde::Serialize)]
 pub struct IvResult {
     pub beta: f64,
     pub se: f64,
@@ -173,6 +174,37 @@ pub fn two_stage_ls(
     outcome: &[f64],
     covariates: &[Vec<f64>],
 ) -> Result<IvResult, Box<dyn Error>> {
+    Ok(two_stage_fit(exposure, instrument, outcome, covariates)?.summary)
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct IvFit {
+    #[serde(flatten)]
+    summary: IvResult,
+    df_residual: usize,
+    residual_std_error: f64,
+    r_squared: Option<f64>,
+    adj_r_squared: Option<f64>,
+    coefficients: Vec<IvCoefficient>,
+}
+
+#[derive(serde::Serialize)]
+struct IvCoefficient {
+    term: String,
+    estimate: f64,
+    std_error: f64,
+    t_stat: Option<f64>,
+    p_value: Option<f64>,
+    conf_low: f64,
+    conf_high: f64,
+}
+
+pub(crate) fn two_stage_fit(
+    exposure: &[f64],
+    instrument: &[Vec<f64>],
+    outcome: &[f64],
+    covariates: &[Vec<f64>],
+) -> Result<IvFit, Box<dyn Error>> {
     let n = exposure.len();
     if n == 0 || outcome.len() != n || instrument.len() != n {
         return Err("2SLS: row-count mismatch".into());
@@ -339,14 +371,50 @@ pub fn two_stage_ls(
             f64::NAN
         };
 
-    Ok(IvResult {
-        beta,
-        se,
-        t_stat,
-        p_value,
-        f_stat,
-        n,
-        n_instruments: m,
+    let mean = outcome.iter().sum::<f64>() / n as f64;
+    let tss = outcome.iter().map(|y| (y - mean).powi(2)).sum::<f64>();
+    let r_squared =
+        (tss > 0.0 && outcome.iter().any(|y| *y != outcome[0])).then(|| 1.0 - sse / tss);
+    // The fitted design orders X last. Report it immediately after the intercept.
+    let coefficients = [0, beta_idx]
+        .into_iter()
+        .chain(1..beta_idx)
+        .map(|j| {
+            let estimate = beta2[j];
+            let std_error = (sigma2 * inv2[j][j]).sqrt();
+            let t = (std_error > 0.0).then(|| estimate / std_error);
+            IvCoefficient {
+                term: if j == 0 {
+                    "intercept".into()
+                } else if j == beta_idx {
+                    "exposure".into()
+                } else {
+                    format!("covariate_{j}")
+                },
+                estimate,
+                std_error,
+                t_stat: t,
+                p_value: t.map(|x| t_two_sided(x, dof)),
+                conf_low: estimate - 1.96 * std_error,
+                conf_high: estimate + 1.96 * std_error,
+            }
+        })
+        .collect();
+    Ok(IvFit {
+        summary: IvResult {
+            beta,
+            se,
+            t_stat,
+            p_value,
+            f_stat,
+            n,
+            n_instruments: m,
+        },
+        df_residual: dof,
+        residual_std_error: sigma2.sqrt(),
+        r_squared,
+        adj_r_squared: r_squared.map(|r| 1.0 - (1.0 - r) * (n - 1) as f64 / dof as f64),
+        coefficients,
     })
 }
 
@@ -1373,6 +1441,25 @@ mod tests {
             outcome.push(y);
         }
         (exposure, instrument, outcome)
+    }
+
+    #[test]
+    fn adjusted_iv_report() {
+        let z = (1..=6).map(|i| vec![i as f64]).collect::<Vec<_>>();
+        let w = (0..6).map(|i| vec![(i % 2) as f64]).collect::<Vec<_>>();
+        let x = [1., 3., 2., 5., 4., 7.];
+        let fit = two_stage_fit(&x, &z, &[1., 2., 1., 6., 5., 7.], &w).unwrap();
+        assert_eq!(fit.coefficients.len(), 3);
+        let c = &fit.coefficients[2];
+        assert_eq!(c.term, "covariate_1");
+        assert!((c.estimate + 0.761904761904764).abs() < 1e-10);
+        assert!((c.std_error - 1.0688910430288143).abs() < 1e-10);
+        assert!((c.conf_high - c.estimate - 1.96 * c.std_error).abs() < 1e-10);
+        assert!((fit.residual_std_error - 0.9571310115353228).abs() < 1e-10);
+        assert!((fit.r_squared.unwrap() - 0.9222179437812861).abs() < 1e-10);
+        let flat = two_stage_fit(&x, &z, &[0.; 6], &[]).unwrap();
+        assert!(flat.r_squared.is_none() && flat.adj_r_squared.is_none());
+        assert!(flat.coefficients.iter().all(|c| c.p_value.is_none()));
     }
 
     #[test]
