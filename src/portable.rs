@@ -314,6 +314,8 @@ use var::stability;
 scalar!(VarStability, 1, stability);
 use var::widths;
 scalar!(VarWidths, 1, widths);
+use var::dynamics;
+scalar!(VarDynamics, 1, dynamics);
 use named::mixed::resampling::resample;
 scalar!(Resample, 2, resample);
 use named::mixed::resampling::tuning::tune;

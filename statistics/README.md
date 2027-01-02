@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 40 macros. The complete set has 80 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 41 macros. The complete set has 81 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -515,6 +515,33 @@ interval replay. At horizon h the error covariance sums Φⱼ Σ Φⱼ′ for j 
 interval of [−1.297700, 4.937161]. These marginal Gaussian prediction intervals
 assume fixed coefficients and serially independent innovations. They exclude
 parameter uncertainty and provide no simultaneous coverage guarantee.
+
+### Impulse responses and forecast error variance decomposition
+
+Reuse the saved `interval_model` above with the current `ml` extension.
+
+```sql
+FROM ml_stat_var_dynamics((SELECT interval_model FROM uncertain),3);
+```
+
+For H forecast steps and m series, the result has H × m × m rows. Each
+row describes one `impulse` acting on one `response`. `irf_lag` starts at
+zero (impact). `fevd_horizon` starts at one (one-step forecast error).
+
+- `irf` is the response to a unit innovation, the corresponding entry of Φⱼ.
+- `orthogonal_irf` is the response to a standardized orthogonal shock, from
+  Φⱼ L where L is the lower Cholesky factor of the innovation covariance.
+- `fevd` sums the squared orthogonal responses for this shock from lag zero
+  through j and divides by the total over all shocks for the same response.
+  The shares sum to one. In the example the share of a in the three-step
+  error variance of b is about 0.00960028.
+
+Cholesky identification depends on the saved series order. Choose an order
+with a defensible contemporaneous interpretation. Reordering the input can
+change both orthogonal responses and variance shares. These point estimates
+alone cannot establish causality. As for intervals, covariance must be positive
+definite. H must be an integer from 1 to 10000, with at most 1000000 output
+rows per call. Larger requests fail explicitly.
 
 ### Checking stability before forecasting
 

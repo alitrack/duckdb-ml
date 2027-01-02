@@ -72,24 +72,30 @@ pub(super) fn stability(raw: &str, _: &str) -> Res<String> {
 }
 
 #[derive(Deserialize)]
-struct ForecastRequest {
+struct System {
     model: Model,
     covariance: Vec<Vec<f64>>,
     horizon: usize,
+}
+
+#[derive(Deserialize)]
+struct ForecastRequest {
+    #[serde(flatten)]
+    system: System,
     level: f64,
 }
 
-pub(super) fn widths(raw: &str, _: &str) -> Res<String> {
-    use statrs::distribution::{ContinuousCDF, Normal};
-    let req: ForecastRequest = serde_json::from_str(raw)?;
+// The first m rows of F^j [B; 0] equal Phi_j B. B is L for intervals,
+// or [L | I] for orthogonal and reduced-form responses in one pass.
+fn propagate(
+    req: System,
+    include_unit: bool,
+    mut visit: impl FnMut(&DMatrix<f64>) -> Res<()>,
+) -> Res<()> {
     let f = companion_matrix(&req.model)?;
     let m = req.model.series.len();
     let s = req.covariance;
-    if !(1..=10000).contains(&req.horizon)
-        || !(req.level > 0.0 && req.level < 1.0)
-        || s.len() != m
-        || s.iter().any(|row| row.len() != m)
-    {
+    if !(1..=10000).contains(&req.horizon) || s.len() != m || s.iter().any(|row| row.len() != m) {
         return Err("VAR intervals: invalid horizon, level or covariance dimensions".into());
     }
     let sigma = DMatrix::from_fn(m, m, |i, j| s[i][j]);
@@ -100,20 +106,36 @@ pub(super) fn widths(raw: &str, _: &str) -> Res<String> {
         .cholesky()
         .ok_or("VAR covariance must be positive definite")?
         .l();
-    let z = -Normal::new(0., 1.)?.inverse_cdf((1.0 - req.level) / 2.0);
-    if !z.is_finite() || z <= 0.0 {
-        return Err("VAR level outside numerical range".into());
+    let mut shock = DMatrix::zeros(f.nrows(), if include_unit { 2 * m } else { m });
+    shock.view_mut((0, 0), (m, m)).copy_from(&l);
+    if include_unit {
+        for i in 0..m {
+            shock[(i, i + m)] = 1.;
+        }
     }
-    // The first m rows of F^j [L; 0] are Phi_j L, where L L' = Sigma.
-    // Accumulate their squared row norms without storing every matrix power.
-    let mut shock = DMatrix::zeros(f.nrows(), m);
-    shock.rows_mut(0, m).copy_from(&l);
-    let mut variance = vec![0.; m];
-    let mut result = Vec::with_capacity(req.horizon);
     for step in 0..req.horizon {
         if step > 0 {
             shock = &f * shock;
         }
+        visit(&shock)?;
+    }
+    Ok(())
+}
+
+pub(super) fn widths(raw: &str, _: &str) -> Res<String> {
+    use statrs::distribution::{ContinuousCDF, Normal};
+    let req: ForecastRequest = serde_json::from_str(raw)?;
+    let m = req.system.model.series.len();
+    if !(req.level > 0.0 && req.level < 1.0) {
+        return Err("VAR intervals: invalid level".into());
+    }
+    let z = -Normal::new(0., 1.)?.inverse_cdf((1.0 - req.level) / 2.0);
+    if !z.is_finite() || z <= 0.0 {
+        return Err("VAR level outside numerical range".into());
+    }
+    let mut variance = vec![0.; m];
+    let mut result = Vec::new();
+    propagate(req.system, false, |shock| {
         let mut row = Vec::with_capacity(m);
         for (i, v) in variance.iter_mut().enumerate() {
             *v += shock.row(i).norm_squared();
@@ -125,7 +147,40 @@ pub(super) fn widths(raw: &str, _: &str) -> Res<String> {
             row.push([se, half]);
         }
         result.push(row);
+        Ok(())
+    })?;
+    Ok(serde_json::to_string(&result)?)
+}
+
+pub(super) fn dynamics(raw: &str, _: &str) -> Res<String> {
+    let req: System = serde_json::from_str(raw)?;
+    let m = req.model.series.len();
+    if !(2..=64).contains(&m) || req.horizon > 1_000_000 / (m * m) {
+        return Err(
+            "VAR dynamics: expected 2..64 series and at most 1000000 response cells".into(),
+        );
     }
+    let mut squares = DMatrix::<f64>::zeros(m, m);
+    let mut result = Vec::new();
+    propagate(req, true, |shock| {
+        for i in 0..m {
+            for j in 0..m {
+                squares[(i, j)] += shock[(i, j)].powi(2);
+            }
+            let total = squares.row(i).sum();
+            if !total.is_finite() || total <= 0.0 {
+                return Err("VAR forecast variance outside numerical range".into());
+            }
+            for j in 0..m {
+                let unit = shock[(i, m + j)];
+                if !unit.is_finite() {
+                    return Err("non-finite VAR impulse response".into());
+                }
+                result.push([unit, shock[(i, j)], squares[(i, j)] / total]);
+            }
+        }
+        Ok(())
+    })?;
     Ok(serde_json::to_string(&result)?)
 }
 
@@ -162,5 +217,17 @@ mod tests {
             req["covariance"] = bad;
             assert!(widths(&req.to_string(), "").is_err());
         }
+    }
+    #[test]
+    fn response_order_and_shares() {
+        let mut req = json!({"model":{"kind":"var-intercept-v1","series":["a","b"],"history":[9,8],"lag_order":1,"weights":[[9,0,-1],[2,0,0]]},"covariance":[[4,2],[2,2]],"horizon":2});
+        let rows: Vec<[f64; 3]> =
+            serde_json::from_str(&dynamics(&req.to_string(), "").unwrap()).unwrap();
+        assert_eq!(rows.len(), 8);
+        assert_eq!(rows[2], [0., 1., 0.5]);
+        assert_eq!(rows[4], [0., -1., 5. / 6.]);
+        assert_eq!(rows[5], [-1., -1., 1. / 6.]);
+        req["horizon"] = json!(0);
+        assert!(dynamics(&req.to_string(), "").is_err());
     }
 }
