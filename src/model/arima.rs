@@ -42,12 +42,16 @@ impl MlModel for ArimaMlModel {
             });
         }
         let h = features[0];
-        if !(1.0..=100_000.0).contains(&h) {
+        if h.fract() != 0.0 || !(1.0..=100_000.0).contains(&h) {
             return Err(ModelError::Training(format!(
-                "arima: forecast horizon must be in [1, 100000], got {h}"
+                "arima: forecast horizon must be an integer in [1, 100000], got {h}"
             )));
         }
-        Ok(arima::forecast(&self.model, h as usize))
+        let value = arima::forecast(&self.model, h as usize);
+        if !value.is_finite() {
+            return Err(ModelError::Training("non-finite ARIMA forecast".into()));
+        }
+        Ok(value)
     }
 
     fn serialize(&self) -> Result<Vec<u8>, ModelError> {
@@ -79,6 +83,7 @@ mod tests {
         assert_eq!(model2.predict(&[1.0]).unwrap(), f1);
         assert_eq!(model2.metadata().algorithm, Algorithm::Arima);
         assert!(model2.predict(&[1.0, 2.0]).is_err());
+        assert!(model2.predict(&[1.9]).is_err());
         assert!(model2.predict(&[0.0]).is_err()); // h < 1
     }
 }

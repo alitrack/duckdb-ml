@@ -287,11 +287,20 @@ pub fn train(
                 .map_err(|e| -> Box<dyn Error> { format!("elastic_net: {e}").into() })
         }
         Algorithm::Arima => {
-            let p = params.get("p").copied().unwrap_or(1.0) as usize;
-            let d = params.get("d").copied().unwrap_or(1.0) as usize;
-            let q = params.get("q").copied().unwrap_or(0.0) as usize;
+            let integer = |key: &str, default: f64| {
+                let v = params.get(key).copied().unwrap_or(default);
+                if v.fract() != 0.0 || !(0.0..=u32::MAX as f64).contains(&v) {
+                    return Err(format!(
+                        "arima: {key} must be a nonnegative integer within u32"
+                    ));
+                }
+                Ok(v as usize)
+            };
+            let p = integer("p", 1.0)?;
+            let d = integer("d", 1.0)?;
+            let q = integer("q", 0.0)?;
             let lr = params.get("lr").copied().unwrap_or(0.05);
-            let max_epochs = params.get("max_epochs").copied().unwrap_or(1000.0) as usize;
+            let max_epochs = integer("max_epochs", 1000.0)?;
             let m = arima::train(y, p, d, q, lr, max_epochs)
                 .map_err(|e| -> Box<dyn Error> { format!("arima: {e}").into() })?;
             let blob = arima::serialize(&m);

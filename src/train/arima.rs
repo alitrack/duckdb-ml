@@ -2,14 +2,14 @@
 //!
 //! Apply d-th order differencing, then fit ARMA(p,q) with intercept by
 //! conditional least squares: residuals are computed recursively
-//!   ε_t = w_t − c − Σ φ_j (w_{t−j} − c) − Σ θ_m ε_{t−m}
+//!   ε_t = w_t − c − Σ φ_j w_{t−j} − Σ θ_m ε_{t−m}
 //! and [c, φ, θ] are optimized by gradient descent with central-difference
 //! numerical gradients (small p+q, tiny cost). `predict([h])` rolls the
 //! recursion h steps beyond the training window (future ε = 0) and reverses
 //! the differencing. Deterministic.
 //!
-//! Blob layout: u32 p · u32 d · u32 q · f64 intercept · p×f64 φ · q×f64 θ ·
-//! last max(p,1) differenced values · last d raw values
+//! Blob layout: u32 p · u32 d · u32 q · p×f64 φ · q×f64 θ · f64 intercept ·
+//! length-prefixed diff_tail and raw_tail (u32 counts, little endian)
 
 /// Trained ARIMA model.
 pub struct ArimaModel {
@@ -20,9 +20,9 @@ pub struct ArimaModel {
     pub ar: Vec<f64>,
     /// MA coefficients θ_1..θ_q.
     pub ma: Vec<f64>,
-    /// Fitted intercept c (steady-state level of the differenced series).
+    /// Fitted intercept c.
     pub intercept: f64,
-    /// Last max(p,1) differenced values (most recent last).
+    /// Last q innovations followed by max(p,1) differenced values, each oldest first.
     pub diff_tail: Vec<f64>,
     /// Last d raw values (most recent last) for differencing reversal.
     pub raw_tail: Vec<f64>,
@@ -40,11 +40,14 @@ fn differenced(y: &[f64], d: usize) -> Vec<f64> {
 /// Loss = Σ ε_t² over the differenced series (conditional least squares).
 /// Non-centered form: w_t = c + Σ φ_j w_{t−j} + Σ θ_m ε_{t−m} + ε_t.
 fn residual_loss(series: &[f64], c: f64, ar: &[f64], ma: &[f64]) -> f64 {
+    innovations(series, c, ar, ma).iter().map(|e| e * e).sum()
+}
+
+fn innovations(series: &[f64], c: f64, ar: &[f64], ma: &[f64]) -> Vec<f64> {
     let p = ar.len();
     let q = ma.len();
     let n = series.len();
     let mut eps = vec![0.0f64; n];
-    let mut loss = 0.0f64;
     for t in 0..n {
         let mut e = series[t] - c;
         for j in 0..p {
@@ -58,9 +61,8 @@ fn residual_loss(series: &[f64], c: f64, ar: &[f64], ma: &[f64]) -> f64 {
             }
         }
         eps[t] = e;
-        loss += e * e;
     }
-    loss
+    eps
 }
 
 /// Train ARIMA(p,d,q) on a time series `y` (length ≥ p+q+d+2).
@@ -72,13 +74,13 @@ pub fn train(
     lr: f64,
     max_epochs: usize,
 ) -> Result<ArimaModel, String> {
-    if y.len() < p + q + d + 2 {
+    if y.len() < p.saturating_add(q).saturating_add(d).saturating_add(2) {
         return Err(format!(
             "series too short: {} points for p={p} d={d} q={q}",
             y.len()
         ));
     }
-    if lr <= 0.0 {
+    if !lr.is_finite() || lr <= 0.0 {
         return Err("lr must be > 0".into());
     }
     let series = differenced(y, d);
@@ -203,7 +205,22 @@ pub fn train(
         }
     }
 
-    let diff_tail: Vec<f64> = series[series.len().saturating_sub(p.max(1))..].to_vec();
+    // Re-filter with the final parameters. Preserve the legacy q=0 layout.
+    let mut diff_tail = Vec::with_capacity(q + p.max(1));
+    if q > 0 {
+        let eps = innovations(&series, c, &ar, &ma);
+        diff_tail.extend_from_slice(&eps[eps.len() - q..]);
+    }
+    diff_tail.extend_from_slice(&series[series.len() - p.max(1)..]);
+    if !c.is_finite()
+        || ar
+            .iter()
+            .chain(&ma)
+            .chain(&diff_tail)
+            .any(|v| !v.is_finite())
+    {
+        return Err("non-finite ARIMA fit".into());
+    }
     let raw_tail: Vec<f64> = y[y.len().saturating_sub(d)..].to_vec();
 
     Ok(ArimaModel {
@@ -220,72 +237,38 @@ pub fn train(
 
 /// Forecast h steps beyond the training window (h ≥ 1).
 pub fn forecast(m: &ArimaModel, h: usize) -> f64 {
-    let p = m.p;
-    let q = m.q;
-    let c = m.intercept;
-    // work on a copy of the diff tail, extended by h steps
-    let mut w: Vec<f64> = m.diff_tail.clone();
-    // future residuals are 0; we keep the past residuals in a ring buffer
-    let ring_len = q.max(1);
-    let mut eps = vec![0.0f64; ring_len];
-    let start = w.len();
-    for _step in 0..h {
-        let mut val = c;
-        // AR part uses w[-1], w[-2], ...
-        for j in 0..p {
-            let idx = w.len() as isize - 1 - j as isize;
-            if idx >= 0 {
-                val += m.ar[j] * w[idx as usize];
-            }
-        }
-        // MA part uses past residuals (zeros for the future)
-        for mm in 0..q {
-            let idx = w.len() as isize - 1 - mm as isize;
-            if idx >= 0 && idx < start as isize {
-                // residual at that past step: recompute for correctness
-                let t = idx as usize;
-                let mut e = w[t] - c;
-                for j in 0..p {
-                    let jdx = t as isize - 1 - j as isize;
-                    if jdx >= 0 {
-                        e -= m.ar[j] * w[jdx as usize];
-                    }
-                }
-                for kk in 0..q {
-                    let kdx = t as isize - 1 - kk as isize;
-                    if kdx >= 0 {
-                        let prev_e = eps[kdx as usize % ring_len];
-                        e -= m.ma[kk] * prev_e;
-                    }
-                }
-                eps[t % ring_len] = e;
-                val += m.ma[mm] * e;
-            }
-        }
-        w.push(val);
-        eps[(w.len() - 1) % ring_len] = 0.0;
+    if m.diff_tail.len() != m.q + m.p.max(1) || m.raw_tail.len() != m.d || h == 0 {
+        return f64::NAN;
     }
-    // undo differencing: y_{t+1} = y_t + Δy_t with Δy updated per d
+    let (errors, history) = m.diff_tail.split_at(m.q);
+    let mut w = history.to_vec();
+    // State contains the last level, first difference, ..., difference d-1.
     let mut raw = m.raw_tail.clone();
-    let mut delta = if raw.len() >= 2 {
-        raw[raw.len() - 1] - raw[raw.len() - 2]
-    } else {
-        0.0
-    };
-    for &v in &w[start..] {
-        if m.d >= 1 {
-            if m.d == 1 {
-                delta = v;
-            } else {
-                delta += v; // d ≥ 2: accumulate differences
-            }
-            let last = *raw.last().unwrap_or(&0.0);
-            raw.push(last + delta);
-        } else {
-            raw.push(v);
+    let mut state = Vec::with_capacity(m.d);
+    while let Some(&last) = raw.last() {
+        state.push(last);
+        for i in 1..raw.len() {
+            raw[i - 1] = raw[i] - raw[i - 1];
+        }
+        raw.pop();
+    }
+    let mut value = 0.0;
+    for step in 0..h {
+        value = m.intercept;
+        for (a, lag) in m.ar.iter().zip(w.iter().rev()) {
+            value += a * lag;
+        }
+        // At step zero all q innovations are known. Future errors are zero.
+        for (theta, e) in m.ma.iter().skip(step).zip(errors.iter().rev()) {
+            value += theta * e;
+        }
+        w.push(value);
+        for level in state.iter_mut().rev() {
+            *level += value;
+            value = *level;
         }
     }
-    *raw.last().unwrap()
+    value
 }
 
 pub fn serialize(m: &ArimaModel) -> Vec<u8> {
@@ -333,6 +316,9 @@ pub fn deserialize(blob: &[u8]) -> Result<ArimaModel, String> {
     let p = rd_u32(&mut off)?;
     let d = rd_u32(&mut off)?;
     let q = rd_u32(&mut off)?;
+    if [p, q, d].iter().any(|&n| n > blob.len() / 8) {
+        return Err("invalid ARIMA dimensions".into());
+    }
     let mut ar = Vec::with_capacity(p);
     for _ in 0..p {
         ar.push(rd_f64(&mut off)?);
@@ -343,11 +329,17 @@ pub fn deserialize(blob: &[u8]) -> Result<ArimaModel, String> {
     }
     let intercept = rd_f64(&mut off)?;
     let dt_len = rd_u32(&mut off)?;
+    if dt_len != q + p.max(1) {
+        return Err("invalid or missing ARIMA innovations, retrain the model".into());
+    }
     let mut diff_tail = Vec::with_capacity(dt_len);
     for _ in 0..dt_len {
         diff_tail.push(rd_f64(&mut off)?);
     }
     let rt_len = rd_u32(&mut off)?;
+    if rt_len != d || blob.len() - off != d * 8 {
+        return Err("invalid ARIMA raw history".into());
+    }
     let mut raw_tail = Vec::with_capacity(rt_len);
     for _ in 0..rt_len {
         raw_tail.push(rd_f64(&mut off)?);
@@ -410,5 +402,41 @@ mod tests {
         let m2 = deserialize(&serialize(&m1)).unwrap();
         assert_eq!(serialize(&m1), serialize(&m2));
         assert_eq!(forecast(&m2, 1), forecast(&m1, 1));
+    }
+
+    #[test]
+    fn cubic_differences() {
+        let y: Vec<_> = (0..10).map(|i| f64::from(i).powi(3)).collect();
+        let m = train(&y, 0, 3, 0, 0.01, 40).unwrap();
+        assert_eq!(forecast(&m, 1), 1000.0);
+        assert_eq!(forecast(&m, 3), 1728.0);
+    }
+
+    #[test]
+    fn moving_average_history() {
+        let y = [0.2, 0.7, -0.1, 0.3, 0.9, -0.3, 0.8, 0.1, -0.4, 0.5];
+        let m = train(&y, 1, 0, 2, 0.01, 40).unwrap();
+        let (mut prev, mut e1, mut e2) = (0.0, 0.0, 0.0);
+        for v in y {
+            let err = v - (m.intercept + m.ar[0] * prev + m.ma[0] * e1 + m.ma[1] * e2);
+            (prev, e1, e2) = (v, err, e1);
+        }
+        let bytes = serialize(&m);
+        let saved = deserialize(&bytes).unwrap();
+        let mut legacy = deserialize(&bytes).unwrap();
+        legacy.diff_tail.drain(..legacy.q);
+        assert!(deserialize(&serialize(&legacy))
+            .err()
+            .unwrap()
+            .contains("retrain"));
+        for h in 1..=6 {
+            prev = m.intercept + m.ar[0] * prev + m.ma[0] * e1 + m.ma[1] * e2;
+            assert!(
+                (forecast(&saved, h) - prev).abs() < 1e-12,
+                "h={h} expected {prev} got {}",
+                forecast(&saved, h)
+            );
+            (e1, e2) = (0.0, e1);
+        }
     }
 }

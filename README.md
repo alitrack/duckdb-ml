@@ -968,8 +968,15 @@ SELECT ml_predict_batch_value('m', '[[1]]');
 ```
 
 Hyperparameters: `p`/`d`/`q` (AR order / differencing / MA order, defaults
-1/0/0), `lr` (default 0.05, ARMA only), `max_epochs` (default 1000, ARMA
-only). Forecast horizon must be in [1, 100000].
+1/1/0), `lr` (default 0.05, ARMA only), `max_epochs` (default 1000, ARMA
+only). Orders and iteration counts must be nonnegative integers. Use integer
+horizons from 1 through 100000. Supply observations in chronological order.
+
+For `q > 0`, the internal model retains the last `q` innovations computed
+from the full differenced series at the final fitted coefficients. Retrain
+older MA models because their binary state lacks these innovations. Use the
+updated runtime for scoring. Models with `q = 0` keep their binary layout.
+Recompute earlier forecasts for `q > 0` or `d > 2`.
 
 ## Robust Regression (robust)
 
