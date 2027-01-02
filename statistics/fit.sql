@@ -16,3 +16,4 @@
 .read methods/granger.sql
 .read methods/adf.sql
 .read methods/var_fit.sql
+.read methods/var_order.sql

@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 37 macros. The complete set has 77 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 38 macros. The complete set has 78 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -487,6 +487,32 @@ series names alongside. Pass an unchanged model and 1 to 10000 steps. Each
 step uses the complete previous vector. Forecasts are point estimates and
 can diverge for unstable fits. The interface does not select p, check stability,
 fit exogenous terms or compute prediction intervals.
+
+### Choosing the lag order
+
+`ml_stat_var_order(names, rows, max_lag)` compares intercept VARs from lag 1
+through P = `max_lag`. It uses the same T = N − P response rows for every fit.
+For m series, require mP ≤ 64 and T ≥ mP + 1 + m so that the residual covariance
+can have full rank. Singular or ill-conditioned regressions stop the comparison.
+
+```sql
+CREATE TEMP TABLE orders AS
+FROM ml_stat_var_order(['a','b'], (SELECT obs FROM sample), 4);
+SELECT * FROM orders ORDER BY lag_order;
+FROM ml_stat_fit_var(['a','b'], (SELECT obs FROM sample),
+                     (SELECT lag_order FROM orders WHERE best_bic));
+```
+
+For the sample above, BIC selects 3 and AIC, Hannan–Quinn and final prediction
+error select 4. Each `best_*` flag marks one minimum, favoring the smaller lag
+on exact ties. Refit the chosen order on the original input to use all available
+rows. Selection scores describe the common sample only.
+
+At lag p, q = mp + 1 parameters per equation and D = det(E′E / T) for the
+residual matrix E. AIC, HQ and BIC add `m*q/T` times 2, `2*ln(ln(T))` and
+`ln(T)` respectively to `log_det` = ln(D). FPE is `D*((T+q)/(T-q))^m`.
+Its minimum is computed on the log scale. These system criteria follow the
+`vars::VARselect` convention. Individual equation AICs omit residual correlation.
 
 ## Augmented Dickey-Fuller unit root test
 
