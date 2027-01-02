@@ -7,7 +7,7 @@ Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use C
 FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
 ```
 
-The example uses DuckDB regression aggregates. The 59 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+The example uses DuckDB regression aggregates. The 61 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
 
 ```sql
 LOAD '/absolute/path/to/ml.duckdb_extension';
@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 41 macros. The complete set has 81 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 43 macros. The complete set has 83 entry points and 21 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -487,6 +487,33 @@ series names alongside. Pass an unchanged model and 1 to 10000 steps. Each
 step uses the complete previous vector. Forecasts are point estimates and
 can diverge for unstable fits. The interface does not select p, check stability,
 fit exogenous terms or compute prediction intervals.
+
+### VARX with contemporaneous external predictors
+
+Use one row per equally spaced time point. Aggregate both matrices in the same
+unique time order. Each equation uses an intercept, p lags of all responses,
+then the q external values **at the response time**. The first p driver rows
+are required for alignment and excluded from estimation. Use unique nonblank
+names across both lists, q ≥ 1, mp + q ≤ 64 and N > p + mp + q + 1. The design
+must have full rank. Report terms `x1` through `x(mp+q)` follow this order.
+
+```sql
+CREATE TEMP TABLE varx_sample AS SELECT list([sin(i*.7)+i%5,cos(i*.31)+i%7] ORDER BY i) AS obs,
+ list([sin(i*.7),cos(i*.31)] ORDER BY i) AS drivers FROM range(80) t(i);
+CREATE TEMP TABLE varx_fit AS FROM ml_stat_fit_varx(['a','b'],(SELECT obs FROM varx_sample),2,
+ ['u','v'],(SELECT drivers FROM varx_sample));
+FROM ml_stat_forecast_varx((SELECT model FROM varx_fit),['u','v'],[[1,0],[0,1],[2,-1]]);
+```
+
+The first conditional prediction is approximately `[3.088802, 3.457566]`.
+Save the `model` struct as Parquet for pure SQL replay with `core.sql`.
+Pass future driver names in the saved order, followed by one complete row per
+forecast step (1–10000 rows). The first row is for the next time point. The
+caller supplies the scenario and ensures the values match their labels and
+timestamps. Future external values are never predicted or carried forward.
+
+`varx-intercept-v1` supports fixed-order fitting and conditional point forecasts.
+The VAR order, stability, interval and dynamics interfaces apply to ordinary VAR.
 
 ### Multi-step prediction intervals
 
