@@ -24,3 +24,4 @@
 .read methods/gam_score.sql
 .read methods/criteria.sql
 .read methods/ols_plot.sql
+.read methods/var_score.sql

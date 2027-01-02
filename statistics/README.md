@@ -7,7 +7,7 @@ Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use C
 FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
 ```
 
-The example uses DuckDB regression aggregates. The 58 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+The example uses DuckDB regression aggregates. The 59 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
 
 ```sql
 LOAD '/absolute/path/to/ml.duckdb_extension';
@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 36 macros. The complete set has 75 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 37 macros. The complete set has 77 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -457,6 +457,36 @@ are deletion diagnostics. `qq_rank` orders standardized residuals from one, brea
 by row ID. The renderer supplies theoretical quantiles. Use trusted outputs in their
 original order. Checks for increasing positive IDs, lengths and finite values cannot
 detect a same-length substitution from a different fit. No refitting or rendering occurs.
+
+## Vector autoregression
+
+`ml_stat_fit_var(names, rows, p)` fits a reduced-form VAR with an intercept.
+Pass equally spaced observations in chronological order, oldest first. Each row
+holds the same m finite values in the order of the unique, nonblank series names.
+Use m ≥ 2, integer p ≥ 1, m × p ≤ 64 and more than (m + 1)p + 1 rows. The
+shared lag design must have full rank. Each equation uses `ml_ols_summary`
+with its usual conditioning and residual variance checks.
+
+```sql
+CREATE TEMP TABLE sample AS SELECT list([sin(i*.7)+i%5,cos(i*.31)+i%7] ORDER BY i) AS obs FROM range(80) t(i);
+CREATE TEMP TABLE fitted AS FROM ml_stat_fit_var(['a','b'],(SELECT obs FROM sample),2);
+SELECT n_used, model.series, reports[1]->'coefficients' FROM fitted;
+FROM ml_stat_forecast_var((SELECT model FROM fitted),3);
+```
+
+The example fits 78 rows. Its first prediction is approximately `[2.29565, 3.30443]`.
+`reports[j]` is the OLS report for series j. Each row of `model.weights` starts
+with the intercept, then all series at lag 1 in input order, then lag 2 and so on.
+Report terms `x1` through `x(m*p)` follow that order. `model.history` holds the
+last p observed rows, newest first, flattened in the same order. Treat saved
+models as sensitive data when observations are confidential.
+
+Save `model` as a Parquet struct. In a fresh process with `core.sql` loaded,
+`ml_stat_forecast_var(model, horizon)` returns one vector per step, with the
+series names alongside. Pass an unchanged model and 1 to 10000 steps. Each
+step uses the complete previous vector. Forecasts are point estimates and
+can diverge for unstable fits. The interface does not select p, check stability,
+fit exogenous terms or compute prediction intervals.
 
 ## Augmented Dickey-Fuller unit root test
 
