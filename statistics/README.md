@@ -488,6 +488,31 @@ step uses the complete previous vector. Forecasts are point estimates and
 can diverge for unstable fits. The interface does not select p, check stability,
 fit exogenous terms or compute prediction intervals.
 
+### Checking stability before forecasting
+
+With a build of `ml` that registers `ml_var_stability`, use the fitted model
+above or its saved Parquet struct. The scalar accepts the JSON text of one
+`var-intercept-v1` model and returns JSON text. No training rows are needed.
+
+```sql
+WITH diagnostics AS (
+  SELECT ml_var_stability(to_json(model)::VARCHAR)::JSON AS d FROM fitted
+)
+SELECT (d->>'spectral_radius')::DOUBLE AS radius,
+       (d->>'stable')::BOOLEAN AS stable,
+       (d->>'near_boundary')::BOOLEAN AS near_boundary,
+       d->'roots' AS roots FROM diagnostics;
+```
+
+The example has radius about 0.614532. `roots` lists companion eigenvalues
+(`real`, `imag`, `modulus`) in descending modulus order, excluding the intercept.
+`stable` means the largest modulus is strictly below one. `margin` is one minus
+that modulus. `near_boundary` flags an absolute margin at most 1e-8 even if the
+computed value falls just below one. This flag is a numerical warning only.
+Poor scaling and repeated roots can cause larger errors. Inspect borderline
+fits before extrapolating. This diagnostic has no p-value and does not change
+pure SQL forecast behavior.
+
 ### Choosing the lag order
 
 `ml_stat_var_order(names, rows, max_lag)` compares intercept VARs from lag 1
