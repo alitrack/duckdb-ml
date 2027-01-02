@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 38 macros. The complete set has 78 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 40 macros. The complete set has 80 entry points and 19 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -487,6 +487,34 @@ series names alongside. Pass an unchanged model and 1 to 10000 steps. Each
 step uses the complete previous vector. Forecasts are point estimates and
 can diverge for unstable fits. The interface does not select p, check stability,
 fit exogenous terms or compute prediction intervals.
+
+### Multi-step prediction intervals
+
+With `ml` built from this revision and both loaders, reuse `sample` above.
+
+```sql
+CREATE TEMP TABLE uncertain AS
+FROM ml_stat_fit_var_interval(['a','b'],(SELECT obs FROM sample),2);
+FROM ml_stat_forecast_var_interval((SELECT interval_model FROM uncertain),3,0.95);
+```
+
+Save `interval_model` alone as a Parquet struct for interval forecasts at new
+horizons (1–10000) and levels (strictly between zero and one). It pairs the
+usual point model with the full innovation covariance from the same fit.
+The point model alone lacks this covariance. Pass `interval_model.model` to
+`ml_stat_forecast_var` for pure SQL point forecasts. Interval replay requires
+`ml_var_widths` from the extension. It returns JSON pairs of standard errors
+and half-widths by horizon and series for the table macro.
+
+For residual matrix E and T fitted rows, use E′E / (T − mp − 1). Require at
+least m residual degrees of freedom and positive definite covariance for
+interval replay. At horizon h the error covariance sums Φⱼ Σ Φⱼ′ for j from
+0 through h−1, with Φ₀ = I. This follows the `vars::predict.varest` convention.
+`std_error`, `lower_bound` and `upper_bound` follow the series order of
+`prediction`. For series a at step 3 the example gives 1.819731 with a 95%
+interval of [−1.297700, 4.937161]. These marginal Gaussian prediction intervals
+assume fixed coefficients and serially independent innovations. They exclude
+parameter uncertainty and provide no simultaneous coverage guarantee.
 
 ### Checking stability before forecasting
 

@@ -312,6 +312,8 @@ scalar!(StepAic, 1, step_aic);
 mod var;
 use var::stability;
 scalar!(VarStability, 1, stability);
+use var::widths;
+scalar!(VarWidths, 1, widths);
 use named::mixed::resampling::resample;
 scalar!(Resample, 2, resample);
 use named::mixed::resampling::tuning::tune;

@@ -17,3 +17,4 @@
 .read methods/adf.sql
 .read methods/var_fit.sql
 .read methods/var_order.sql
+.read methods/var_interval.sql
