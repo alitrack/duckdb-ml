@@ -20,6 +20,12 @@ function verify(rows) {
   for (const point of read('.estimate')) {
     const r = rows[point.dataset.row]
     const line = point.previousElementSibling
+    if (r.method==='gaussian') {
+      const span=Math.max(...rows.flatMap(s=>[-s.lower95,s.upper95]))
+      for (const [el,key,v] of [[point,'cx',r.beta],[line,'x1',r.lower95],[line,'x2',r.upper95]])
+        check(Math.abs(+el.getAttribute(key)-mid-160*v/span)<0.001,'linear geometry')
+      continue
+    }
     const unit = (+svg.querySelector('.tick-right').getAttribute('x')-mid)/Math.log(+svg.querySelector('.tick-right').textContent)
     for (const [el,key,value] of [[point,'cx',r.ratio],[line,'x1',r.lower95],[line,'x2',r.upper95]])
       check(Math.abs(+el.getAttribute(key)-mid-unit*Math.log(value))<0.001,'log geometry')
@@ -42,10 +48,10 @@ for (const update of [{method:'efron'},{ratio:0},{p:NaN},{row_id:2},{interaction
   check(rejected,'invalid input '+JSON.stringify(update))
 }
 // Optional integration fixture supplied by the DuckDB test runner.
-if (window.forestRows) for (const method of ['logit','efron','breslow']) {
+if (window.forestRows) for (const method of ['logit','efron','breslow','gaussian']) {
   const rows=window.forestRows.filter(r=>r.method===method).sort((a,b)=>a.row_id-b.row_id)
   const svg=verify(rows)
-  check(rows.length===4 && svg.querySelector('.interaction').textContent.endsWith(
+  check(rows.length===(method==='gaussian' ? 3 : 4) && svg.querySelector('.interaction').textContent.endsWith(
     rows[0].interaction_p<0.001 ? '<0.001' : rows[0].interaction_p.toFixed(3)),'interaction '+method)
   const xml=new XMLSerializer().serializeToString(svg)
   const bytes=new TextEncoder().encode(xml)

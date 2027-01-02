@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 47 macros. The complete set has 93 entry points and 22 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 48 macros. The complete set has 94 entry points and 22 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -60,7 +60,7 @@ The runner uses unsigned loading for this explicitly selected local build. Use o
 | [rcs_curve](methods/rcs_curve.sql) | `ml_stat_rcs_curve` |
 | [rcs_fit](methods/rcs_fit.sql) | `ml_stat_fit_rcs` |
 | [rcs_knots](methods/rcs_knots.sql) | `ml_stat_rcs_knots` |
-| [subgroup](methods/subgroup.sql) | `ml_stat_subgroup_forest` |
+| [subgroup](methods/subgroup.sql) | `ml_stat_subgroup_forest`, `ml_stat_trend_scores` |
 | [survival_calibration](methods/survival_calibration.sql) | `ml_stat_survival_calibration` |
 | [survival_dca](methods/survival_dca.sql) | `ml_stat_survival_dca` |
 | [time_auc](methods/time_auc.sql) | `ml_stat_time_auc_ci`, `ml_stat_compare_time_auc` |

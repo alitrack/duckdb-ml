@@ -16,7 +16,7 @@ cli -cmd "SET autoinstall_known_extensions=false; SET autoload_known_extensions=
 cli -unsigned -cmd "LOAD '$ML_EXTENSION'" -cmd '.read core.sql' -cmd '.read fit.sql' \
  -cmd '.read tests/concordance.sql' -cmd '.read tests/cox_ph.sql' \
  -cmd '.read tests/criteria.sql' \
- -c "COPY criteria_reports TO '$out/criteria.parquet' (FORMAT PARQUET); SELECT IF(count(*)=115,'Suite OK',error('suite')) $check; COPY ph TO '$out/ph.parquet' (FORMAT PARQUET); COPY diag TO '$out/diag.parquet' (FORMAT PARQUET)"
+ -c "COPY criteria_reports TO '$out/criteria.parquet' (FORMAT PARQUET); SELECT IF(count(*)=116,'Suite OK',error('suite')) $check; COPY ph TO '$out/ph.parquet' (FORMAT PARQUET); COPY diag TO '$out/diag.parquet' (FORMAT PARQUET)"
 cli -cmd "SET autoinstall_known_extensions=false; SET autoload_known_extensions=false; LOAD parquet; LOAD json" -cmd '.read core.sql' \
  -c "CREATE TEMP TABLE ph AS FROM '$out/ph.parquet'; CREATE TEMP TABLE d AS FROM ml_stat_cox_ph_long((SELECT tests FROM ph),(SELECT residuals FROM ph)); SELECT IF(count(*)=40 AND NOT EXISTS (FROM duckdb_extensions() WHERE extension_name='ml' AND loaded) AND NOT EXISTS (FROM d EXCEPT ALL FROM '$out/diag.parquet'),'PH replay OK',error('PH replay')) FROM d"
 cli -cmd "SET autoinstall_known_extensions=false; SET autoload_known_extensions=false; LOAD parquet; LOAD json" -cmd '.read core.sql' \

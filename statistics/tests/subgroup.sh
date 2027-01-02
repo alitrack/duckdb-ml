@@ -29,3 +29,6 @@ reject 'unknown level' db -c "FROM ml_stat_subgroup_forest('logit','g',['a','a']
 reject 'invalid method' db -c "FROM ml_stat_subgroup_forest('efron','g',['a','b'],['a'],[1],[1],[0])"
 reject 'invalid method' db -c "FROM ml_stat_subgroup_forest('logit','g',['a','b'],['a'],[1],[NULL])"
 reject 'invalid method' db -c "FROM ml_stat_subgroup_forest('logit','g',['a','b'],['a','b'],[1,2],[0,1],[],[[1],[2,3]])"
+reject 'invalid method' db -c "FROM ml_stat_subgroup_forest('gaussian','g',['a','b'],['a'],[1],['NaN'::DOUBLE])"
+reject 'trend scores' db -c "SELECT ml_stat_trend_scores(['a'],['a','b'],[1,1])"
+reject 'trend scores' db -c "SELECT ml_stat_trend_scores(['c'],['a','b'])"

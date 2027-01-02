@@ -30,3 +30,13 @@ SELECT IF(list(status ORDER BY row_id)=['ok','ok','fit_failed'] AND count(ratio)
  AND countif(interaction_status='fit_failed')=3,'Separation OK',error('isolation mismatch')) FROM ml_stat_subgroup_forest('logit','s',['a','b'],['a','a','a','a','b','b','b','b'],[0,0,1,1,0,0,1,1],[0,1,0,1,0,0,1,1]);
 SELECT IF(count(*)=4 AND countif(n=436 AND row_id=0)=1 AND countif(abs(interaction_p/1.49947515696769e-10-1)<1e-7)=4,
  'Unadjusted OK',error('cohort mismatch')) FROM ml_stat_subgroup_forest('logit','arm',['2','1','3'],(SELECT grp FROM sample),(SELECT exposure FROM sample),(SELECT response FROM sample),[]);
+-- lm(y ~ x * arm), partial F against lm(y ~ x + arm)
+SELECT IF(count(*)=3 AND countif(status='ok' AND measure='Beta' AND events IS NULL AND ratio IS NULL
+ AND interaction_df=1 AND interaction_df2=4 AND interaction_chisq IS NULL
+ AND abs(interaction_f-10.59322033898303)<1e-10 AND abs(interaction_p-.0312360411112283)<1e-10)=3
+ AND countif(row_id=1 AND abs(beta+1.1)<1e-10 AND abs(lower95+3.3357239405753)<1e-9 AND abs(p-.1684781593797)<1e-10)=1,
+ 'Gaussian OK',error('Gaussian mismatch')) FROM ml_stat_subgroup_forest('gaussian','arm',['A','B'],['A','A','A','A','B','B','B','B'],[1,2,3,4,1,2,3,4],[4,2,3,0,-2,1,0,3]);
+SELECT IF(ml_stat_trend_scores(['b',NULL,'a'],['a','b'])=[2,NULL,1]
+ AND ml_stat_trend_scores(['b',NULL,'a'],['a','b'],[0,4])=[4,NULL,0], 'Scores OK',error('scores'));
+SELECT IF(countif(status='empty' AND n=0)=1 AND countif(excluded=1 AND interaction_status='empty_level')=3,
+ 'Missing OK',error('missing')) FROM ml_stat_subgroup_forest('gaussian','g',['a','b'],['a','a','a','b'],[1,2,3,NULL],[1,4,3,2]);
