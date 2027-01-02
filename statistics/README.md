@@ -7,7 +7,7 @@ Run the DuckDB CLI from `statistics/` with `-bail`. The two `.sql` loaders use C
 FROM ml_stat_fit_simple([1,2,3,4,5], [2,5,7,9,10]);
 ```
 
-The example uses DuckDB regression aggregates. The 61 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
+The example uses DuckDB regression aggregates. The 62 core macros include design transforms, evaluation and scoring of saved reports. They run without `ml`. For fitting, use a trusted extension built from this revision. Community v0.4.0 lacks the survival reports and trailing block tests. Continue in the same session with the appropriate local path.
 
 ```sql
 LOAD '/absolute/path/to/ml.duckdb_extension';
@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 43 macros. The complete set has 83 entry points and 21 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 44 macros. The complete set has 85 entry points and 21 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -457,6 +457,39 @@ are deletion diagnostics. `qq_rank` orders standardized residuals from one, brea
 by row ID. The renderer supplies theoretical quantiles. Use trusted outputs in their
 original order. Checks for increasing positive IDs, lengths and finite values cannot
 detect a same-length substitution from a different fit. No refitting or rendering occurs.
+
+## Simple exponential smoothing
+
+Use `ml_stat_fit_ses(observations, alpha0, initial0)` for a regularly spaced
+series with no trend or seasonality. Supply finite values in time order. Omit
+both optional arguments for estimation or use NULL for either unknown. A
+fixed alpha can range from 0 through 1. To start at the first observation,
+pass it as the third argument. The native `ml_ses` function accepts a JSON
+object with `observations` and optional `alpha` and `initial` fields.
+
+```sql
+CREATE TEMP TABLE smoothed AS FROM ml_stat_fit_ses([20,12,17,22,16,15,23,14]);
+SELECT initial_level, model.alpha, model.level, sse FROM smoothed;
+COPY (SELECT model FROM smoothed) TO 'ses.parquet' (FORMAT parquet);
+-- In a fresh session with core.sql loaded
+FROM ml_stat_forecast_ses((SELECT model FROM 'ses.parquet'), 6);
+```
+
+Each fitted value is the level **before** observing that row. Its residual
+updates the level by `alpha * residual`. The objective includes every row.
+For each alpha, estimate the starting level by linear least squares unless
+fixed. Search 65 evenly spaced alpha values in [0.0001, 0.9999] and refine
+sampled minima with Brent's method. Endpoints remain candidates. The search
+is approximate and a constant series cannot identify alpha. The innovation
+variance is `SSE / (n_used - k)` where `k` counts the estimated parameters. Require at least two rows and
+positive residual degrees of freedom.
+
+The `ses-additive-v1` model stores alpha, final level and innovation variance.
+For integer horizons 1 through 10000 the point forecast stays at the final
+level. `std_error` is `sqrt(sigma2 * (1 + (h - 1) * alpha^2))`. The 80% and
+95% pointwise prediction intervals assume independent Gaussian innovations
+and exclude uncertainty in the estimated parameters. Replay needs only the
+core SQL macros. It does not update the model.
 
 ## Vector autoregression
 

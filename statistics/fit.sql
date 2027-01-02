@@ -19,3 +19,4 @@
 .read methods/var_order.sql
 .read methods/var_interval.sql
 .read methods/var_dynamics.sql
+.read methods/ses_fit.sql

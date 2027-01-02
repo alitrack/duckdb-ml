@@ -33,6 +33,7 @@ rand = { version = "0.9.5", default-features = false, features = ["std_rng"] }
 fenwick = "2.0.1"
 so-survival = "=0.8.1"
 so-linalg = "=0.8.1"
+so-optim = "=0.8.1"
 
 [features]
 default = []
