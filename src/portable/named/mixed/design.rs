@@ -97,6 +97,51 @@ pub(super) fn logit_design(json: &str) -> Res<(Design, Option<usize>, bool)> {
     Ok((prepare_design(r, "logistic_regression")?, width, cov))
 }
 
+pub(super) fn count_design(json: &str, quasi: bool) -> Res<(Design, Option<usize>)> {
+    let r: Request = serde_json::from_str(json)?;
+    if r.anova_blocks.is_some()
+        || r.gvif_blocks.is_some()
+        || r.slope_cov
+        || (if quasi {
+            r.lr_last.is_some()
+        } else {
+            r.f_last.is_some()
+        })
+    {
+        return Err("unsupported count summary option".into());
+    }
+    let width = r.lr_last.or(r.f_last);
+    if width.is_some_and(|k| k == 0 || k > r.columns.len() || !r.categorical.is_empty()) {
+        return Err("test requires 1..p trailing numeric columns".into());
+    }
+    if r.target
+        .iter()
+        .any(|v| !(0.0..=9007199254740991.).contains(v) || v.fract() != 0.)
+        || !r.target.iter().any(|v| *v > 0.)
+    {
+        return Err("expected nonnegative integer counts with positive total".into());
+    }
+    Ok((prepare_design(r, "linear_regression")?, width))
+}
+pub(super) fn information_factor(
+    weighted: DMatrix<f64>,
+    unstable: &'static str,
+) -> Res<DMatrix<f64>> {
+    let k = weighted.ncols();
+    // V diag(1/s) factors the inverse observed information in scaled units.
+    let svd = nalgebra::linalg::SVD::try_new(weighted, false, true, 5. * f64::EPSILON, 10000)
+        .ok_or(unstable)?;
+    let s = svd.singular_values;
+    let condition = s.max() / s.min();
+    if !condition.is_finite() || condition >= 1e8 {
+        return Err("rank deficient design or possible separation".into());
+    }
+    let mut factors = svd.v_t.ok_or(unstable)?.transpose();
+    for j in 0..k {
+        factors.column_mut(j).unscale_mut(s[j]);
+    }
+    Ok(factors)
+}
 fn prepare_design(r: Request, algo: &str) -> Res<Design> {
     if r.anova_blocks.is_some() && algo != "linear_regression" {
         return Err("anova_blocks requires OLS".into());

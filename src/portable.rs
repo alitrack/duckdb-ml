@@ -350,6 +350,8 @@ scalar!(PartialDependence, 2, dependence);
 scalar!(ExplainMixed, 2, explain);
 use named::mixed::unified::fit_summary;
 scalar!(FitSummary, 2, fit_summary);
+use named::mixed::count::count_summary;
+scalar!(CountSummary, 2, count_summary);
 use named::mixed::logit::logit_summary;
 scalar!(LogitSummary, 1, logit_summary);
 use named::mixed::diagnostics::{diagnostics, intervals};

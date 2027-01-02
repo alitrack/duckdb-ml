@@ -32,3 +32,5 @@ reject 'invalid method' db -c "FROM ml_stat_subgroup_forest('logit','g',['a','b'
 reject 'invalid method' db -c "FROM ml_stat_subgroup_forest('gaussian','g',['a','b'],['a'],[1],['NaN'::DOUBLE])"
 reject 'trend scores' db -c "SELECT ml_stat_trend_scores(['a'],['a','b'],[1,1])"
 reject 'trend scores' db -c "SELECT ml_stat_trend_scores(['c'],['a','b'])"
+reject 'invalid method' db -c "FROM ml_stat_subgroup_forest('poisson','g',['a','b'],['a'],[1],[-1])"
+reject 'invalid method' db -c "FROM ml_stat_subgroup_forest('quasipoisson','g',['a','b'],['a'],[1],[1.5])"

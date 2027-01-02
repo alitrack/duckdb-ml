@@ -5,7 +5,7 @@ use super::{
     Res,
 };
 use crate::train::iv::{chi2_sf, normal_p_two_sided};
-use nalgebra::{linalg::SVD, DMatrix, DVector};
+use nalgebra::{DMatrix, DVector};
 use serde_json::{json, Value};
 use statrs::distribution::{ContinuousCDF, Normal};
 
@@ -98,17 +98,7 @@ fn summarize(d: Design, limit: usize, cov: bool) -> Res<Fit> {
             };
             weighted.row_mut(i).scale_mut(a.sqrt() / (1. + a));
         }
-        // V diag(1/s) factors the inverse observed information in scaled units.
-        let svd = SVD::try_new(weighted, false, true, 5. * f64::EPSILON, 10000).ok_or(UNSTABLE)?;
-        let s = svd.singular_values;
-        let condition = s.max() / s.min();
-        if !condition.is_finite() || condition >= 1e8 {
-            return Err("rank deficient design or possible separation".into());
-        }
-        let mut factors = svd.v_t.ok_or(UNSTABLE)?.transpose();
-        for j in 0..k {
-            factors.column_mut(j).unscale_mut(s[j]);
-        }
+        let mut factors = super::design::information_factor(weighted, UNSTABLE)?;
         let score = DVector::from_iterator(
             k,
             x.column_iter()

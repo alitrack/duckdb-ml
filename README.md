@@ -463,6 +463,36 @@ Pre-encode factors and put the complete block last. Raw `categorical` inputs
 are incompatible with this option. The existing `lr_p_value` compares the
 whole model with the intercept alone.
 
+`ml_count_summary(family, request_json)` fits independent integer counts
+with a log link, intercept and equal exposure. It returns an inference
+report without registering a model. Use a build containing this function.
+
+```sql
+SELECT ml_count_summary('quasipoisson', '{
+  "columns":["x"], "rows":[[0],[0],[0],[1],[1],[1]],
+  "target":[1,2,3,3,4,8], "f_last":1
+}');
+```
+
+The fitted means here are 2 and 5. The slope exponentiates to 2.5.
+`coefficients` lists the intercept then encoded terms. `estimate`, `std_error`
+and `statistic` refer to the log scale. `mean_ratio`, `lower` and `upper`
+are exponentiated estimates and 95% limits (baseline mean for the intercept).
+
+- `poisson` fixes dispersion at 1 and uses normal Wald inference.
+  Optional `lr_last` requests a likelihood ratio chi-square test.
+- `quasipoisson` uses Pearson chi-square divided by residual df, with
+  Student t inference. Optional `f_last` requests a deviance reduction
+  divided by the tested df and full-model dispersion, with an F reference.
+
+Each test drops the last K numeric predictors together, retaining the
+intercept and the same observations. Use explicit numeric coding for these
+tests. Require full rank, positive residual df and nonnegative integer
+responses with a positive total. Nonconvergence, ill-conditioned fits,
+unrepresentable ratio limits and effectively zero quasi dispersion raise
+errors. No offset, weights, robust errors or predictive artifact are provided.
+See [subgroup estimates](statistics/methods/subgroup.md) for interaction tests.
+
 `ml_logit_summary(request_json)` fits an unpenalized Bernoulli model with an
 intercept and a logit link. Supply independent observations with both numeric
 outcomes 0 and 1. `fitted` gives the probability of 1 in input order. This query

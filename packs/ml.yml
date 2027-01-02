@@ -6,7 +6,7 @@ cargo_version: "0.4.0"
 duckdb_target: "v1.5.4"
 
 counts:
-  functions: 74
+  functions: 75
   algorithms: 35
   trainer_variants: 35
 
@@ -21,6 +21,7 @@ sql_functions:
   - ml_coefficients
   - ml_compare
   - ml_concordance
+  - ml_count_summary
   - ml_cox_summary
   - ml_cox_train
   - ml_cox_zph
@@ -161,4 +162,4 @@ algorithms:
     variant: XGBoostRegression
   - name: xgboost_regressor
     variant: XGBoostRegressor
-# pack_sha256: 3d31d217b7cb5c1b
+# pack_sha256: 2c64045dc8bdf8e8

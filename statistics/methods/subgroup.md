@@ -1,6 +1,6 @@
 # Subgroup estimates and interaction tests
 
-Load the trusted local `duckdb-ml` build from this revision first. The build must support `lr_last` for logistic and Cox fits and `f_last` for OLS. From the `statistics/` directory run the synthetic example below.
+Load the trusted local `duckdb-ml` build from this revision first. This revision requires `ml_count_summary` when binding the subgroup macro, including for older methods. Pair it with the matching extension build. The build must support `lr_last` for logistic and Cox fits and `f_last` for OLS. From the `statistics/` directory run the synthetic example below.
 
 ```sql
 .read methods/subgroup.sql
@@ -17,6 +17,14 @@ Use `logit` with binary outcomes and empty times, or `efron` or `breslow` with c
 Row zero has a null category and fits exposure plus optional adjustments on all retained subjects. Each later row refits that formula independently in one level, allowing adjustment coefficients and Cox baseline hazards to vary. `n` and `events` use the corresponding analysis sample. For logistic and Cox fits report `ratio` and its 95% Wald limits on a log axis with a reference at 1. `p` is the two-sided coefficient test.
 
 For `gaussian`, supply a complete finite response and empty times. Read `beta` with t-based 95% limits on a linear axis centered at zero. `events` and `ratio` are null. The pooled interaction uses a partial F test with `interaction_df` numerator and `interaction_df2` denominator degrees of freedom. Read `interaction_f` instead of `interaction_chisq`.
+
+For `poisson` and `quasipoisson`, supply integer counts with equal exposure and empty times. `events` is the sum of counts and can exceed `n` (total at most 2^53−1). `MR` is the ratio of expected counts per unit increase. Poisson uses normal intervals on the log scale and a likelihood ratio interaction test. Quasi-Poisson uses t intervals and an F test with the pooled full model's Pearson dispersion. Each stratum estimates its own dispersion for its slope. A failed joint test does not invalidate a successful stratum fit.
+
+```sql
+FROM ml_stat_subgroup_forest('poisson','arm',['A','B'],
+ ['A','A','A','A','A','A','B','B','B','B','B','B'],
+ [0,0,0,1,1,1,0,0,0,1,1,1],[1,2,3,3,4,8,6,7,5,2,4,3]);
+```
 
 For a linear trend, use `ml_stat_trend_scores(values, levels, scores0 := [])` as exposure. Declare levels in order. Defaults are 1 through K. Custom scores must be finite, nonconstant and aligned with levels. Use increasing scores for an increasing exposure scale. NULL observations remain NULL, unknown values raise an error. The slope p-value tests a linear trend per score unit, distinct from an omnibus categorical test. Qualify outer column names in lateral calls.
 
@@ -60,9 +68,9 @@ fetch('rows.json').then(response => response.json()).then(rows => {
 </script>
 ```
 
-The layout uses browser font metrics. Use horizontal scrolling for long labels. A single interaction result applies to the whole plot. Failed fits keep their counts and status. OR and HR require positive finite limits. Beta accepts signed finite limits. RR, configurable column mappings and full theme controls remain outside this renderer.
+The layout uses browser font metrics. Use horizontal scrolling for long labels. A single interaction result applies to the whole plot. Failed fits keep their counts and status. MR, OR and HR require positive finite limits. Beta accepts signed finite limits. RR, configurable column mappings and full theme controls remain outside this renderer.
 
-Open `tests/forest.html` to run the synthetic browser checks (`body.dataset.result` should be `pass`). For integration run `ML_EXTENSION=/absolute/path/to/ml.duckdb_extension sh tests/forest.sh` with Chromium and GNU base64. Optional overrides are `DUCKDB_BIN` and `CHROMIUM_BIN`. The test uses a new DuckDB process to read Parquet and writes four self-contained SVG files under the printed directory.
+Open `tests/forest.html` to run the synthetic browser checks (`body.dataset.result` should be `pass`). For integration run `ML_EXTENSION=/absolute/path/to/ml.duckdb_extension sh tests/forest.sh` with Chromium and GNU base64. Optional overrides are `DUCKDB_BIN` and `CHROMIUM_BIN`. The test uses a new DuckDB process to read Parquet and writes six self-contained SVG files under the printed directory.
 
 ## R reference
 

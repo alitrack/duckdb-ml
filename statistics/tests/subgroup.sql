@@ -40,3 +40,12 @@ SELECT IF(ml_stat_trend_scores(['b',NULL,'a'],['a','b'])=[2,NULL,1]
  AND ml_stat_trend_scores(['b',NULL,'a'],['a','b'],[0,4])=[4,NULL,0], 'Scores OK',error('scores'));
 SELECT IF(countif(status='empty' AND n=0)=1 AND countif(excluded=1 AND interaction_status='empty_level')=3,
  'Missing OK',error('missing')) FROM ml_stat_subgroup_forest('gaussian','g',['a','b'],['a','a','a','b'],[1,2,3,NULL],[1,4,3,2]);
+CREATE TEMP TABLE count_forest AS SELECT s.* FROM (VALUES ('poisson'),('quasipoisson')) m(family),
+ LATERAL ml_stat_subgroup_forest(m.family,'arm',['A','B'],['A','A','A','A','A','A','B','B','B','B','B','B'],[0,0,0,1,1,1,0,0,0,1,1,1],[1,2,3,3,4,8,6,7,5,2,4,3]) s;
+SELECT IF(count(*)=6 AND countif(status='ok' AND measure='MR' AND interaction_status='ok')=6
+ AND countif(row_id=1 AND events=21 AND n=6 AND abs(ratio-2.5)<1e-9
+ AND IF(method='poisson',abs(p-.057840869591358)<1e-8 AND abs(interaction_chisq-7.043041525254)<1e-8
+ AND abs(interaction_p-.00795737864086)<1e-9 AND interaction_f IS NULL,
+ abs(p-.123497537746569)<1e-8 AND interaction_df2=8 AND abs(interaction_f-11.73840254192)<1e-8
+ AND abs(interaction_p-.00900603858583)<1e-9 AND interaction_chisq IS NULL))=2,
+ 'Counts OK',error('count fit')) FROM count_forest;

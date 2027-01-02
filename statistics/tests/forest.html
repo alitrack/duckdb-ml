@@ -48,10 +48,10 @@ for (const update of [{method:'efron'},{ratio:0},{p:NaN},{row_id:2},{interaction
   check(rejected,'invalid input '+JSON.stringify(update))
 }
 // Optional integration fixture supplied by the DuckDB test runner.
-if (window.forestRows) for (const method of ['logit','efron','breslow','gaussian']) {
+if (window.forestRows) for (const method of ['logit','efron','breslow','gaussian','poisson','quasipoisson']) {
   const rows=window.forestRows.filter(r=>r.method===method).sort((a,b)=>a.row_id-b.row_id)
   const svg=verify(rows)
-  check(rows.length===(method==='gaussian' ? 3 : 4) && svg.querySelector('.interaction').textContent.endsWith(
+  check(rows.length===(['gaussian','poisson','quasipoisson'].includes(method) ? 3 : 4) && svg.querySelector('.interaction').textContent.endsWith(
     rows[0].interaction_p<0.001 ? '<0.001' : rows[0].interaction_p.toFixed(3)),'interaction '+method)
   const xml=new XMLSerializer().serializeToString(svg)
   const bytes=new TextEncoder().encode(xml)

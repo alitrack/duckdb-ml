@@ -7,18 +7,19 @@ function forestSVG(input) {
   requireRow(Array.isArray(input) && input.length >= 3)
   const rows = [...input].sort((a,b) => a.row_id-b.row_id)
   const top = rows[0]
+  const countsModel = ['poisson','quasipoisson'].includes(top.method)
   const linear = top.method==='gaussian'
   const value = r => linear ? r.beta : r.ratio
   const valid = ['empty','empty_level','constant_exposure','no_outcome_variation','fit_failed']
   requireRow(text(top.modifier) && count(top.excluded) &&
-    (linear ? top.measure==='Beta' : top.method==='logit' ? top.measure==='OR' : ['efron','breslow'].includes(top.method) && top.measure==='HR'))
+    (countsModel ? top.measure==='MR' : linear ? top.measure==='Beta' : top.method==='logit' ? top.measure==='OR' : ['efron','breslow'].includes(top.method) && top.measure==='HR'))
   requireRow(top.interaction_status==='ok' ? prob(top.interaction_p) :
     valid.includes(top.interaction_status) && top.interaction_p===null)
   const labels = new Set()
   let extent = linear ? 0 : 1
   rows.forEach((r,i) => {
     requireRow(r.row_id===i && (i ? text(r.category) : r.category===null))
-    requireRow(!labels.has(r.category) && count(r.n) && (linear ? r.events===null && r.ratio===null : count(r.events) && r.events<=r.n))
+    requireRow(!labels.has(r.category) && count(r.n) && (linear ? r.events===null && r.ratio===null : count(r.events) && (countsModel || r.events<=r.n)))
     labels.add(r.category)
     for (const k of ['modifier','method','measure','excluded','interaction_status','interaction_p'])
       requireRow(r[k]===top[k])
@@ -46,7 +47,7 @@ function forestSVG(input) {
   const fmt = n => (n!==0 && Math.abs(n)<0.01) || Math.abs(n)>=1000 ? n.toExponential(2) : n.toFixed(2)
   const effect = r => r.status==='ok' ? `${fmt(value(r))}  (${fmt(r.lower95)} – ${fmt(r.upper95)})` : r.status
   const counts = r => linear ? String(r.n) : `${r.events} / ${r.n}`
-  const title = `${top.modifier}  ·  ${linear ? 'Gaussian' : top.method==='logit' ? 'Logistic' : 'Cox / '+top.method}`
+  const title = `${top.modifier}  ·  ${countsModel ? top.method : linear ? 'Gaussian' : top.method==='logit' ? 'Logistic' : 'Cox / '+top.method}`
   const context = document.createElement('canvas').getContext('2d')
   context.font='bold 16px sans-serif'
   const size = str => Math.ceil(context.measureText(str).width)+48
@@ -64,7 +65,7 @@ function forestSVG(input) {
   label(width-24,38,'Interaction P  '+(top.interaction_status==='ok' ? pval(top.interaction_p) : top.interaction_status),
     {class:'interaction','text-anchor':'end',fill:teal,'font-weight':700})
   add('rect',{x:0,y:62,width,height:42,fill:ink})
-  for (const [x,str] of [[24,'Subgroup'],[countX,linear ? 'N' : 'Events / N'],[mid-43,linear ? 'Linear scale' : 'Log scale'],[estX,top.measure+' (95% CI)'],[pX,'P']])
+  for (const [x,str] of [[24,'Subgroup'],[countX,linear ? 'N' : countsModel ? 'Count / N' : 'Events / N'],[mid-43,linear ? 'Linear scale' : 'Log scale'],[estX,top.measure+' (95% CI)'],[pX,'P']])
     label(x,89,str,{fill:'white','font-weight':700})
   rows.forEach((r,i)=>{
     if (!(i%2)) add('rect',{y:108+i*44,width,height:44,fill:i ? '#f2f6f9' : '#e2f4ef'})
@@ -88,6 +89,6 @@ function forestSVG(input) {
     add('line',{x1:x(v),x2:x(v),y1:bottom,y2:bottom+6,stroke:gray})
     label(x(v),bottom+26,Number(v.toPrecision(4)).toString(),{'text-anchor':'middle',class:v>(linear ? 0 : 1)?'tick-right':'tick'})
   }
-  label(24,bottom+59,`Excluded: ${top.excluded}    ·    Reference: ${linear ? 0 : 1}    ·    Intervals: 95% ${linear ? 't' : 'Wald'}`,{fill:gray})
+  label(24,bottom+59,`Excluded: ${top.excluded}    ·    Reference: ${linear ? 0 : 1}    ·    Intervals: 95% ${linear || top.method==='quasipoisson' ? 't' : 'Wald'}`,{fill:gray})
   return svg
 }
