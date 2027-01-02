@@ -540,6 +540,18 @@ SELECT ml_ols_intervals(result->'interval_model',
   variance or extreme centering offsets. Use the ordinary summary for classical
   inference if applicable. Indistinguishable or non-finite bounds raise an error.
 
+## Instrumental variables with one endogenous exposure
+
+`ml_iv_2sls(exposure, instruments, outcome[, covariates])` fits one independent model per SQL row. Pass JSON strings with numeric vectors for exposure and outcome, and row-major matrices for instruments and optional covariates. Keep the observations in the same order in every argument. The function supplies the intercept.
+
+```sql
+SELECT id, ml_iv_2sls('[1,3,2,5,4,7]', '[[1],[2],[3],[4],[5],[6]]', y) AS fit
+FROM (VALUES (1, '[1,2,1,6,5,7]'), (2, '[7,5,6,1,2,1]')) AS groups(id,y)
+ORDER BY id;
+```
+
+The exposure coefficients are approximately +1.2222 and −1.2222. Each JSON result reports `beta`, `se`, `t_stat`, `p_value`, first-stage `f_stat`, `n` and `n_instruments`. Earlier builds could repeat the first fit across a batch. Recompute analyses that supplied multiple models in one query. A single fit with many observations does not use that batching path.
+
 ## OLS inference (v0.4.0)
 
 `ml_ols_summary(request_json)` fits ordinary least squares with an intercept and

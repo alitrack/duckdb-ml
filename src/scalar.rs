@@ -373,23 +373,41 @@ impl VArrowScalar for Iv2SlsFn {
     type State = ();
 
     fn invoke(_state: &Self::State, input: RecordBatch) -> Result<ArrayRef, Box<dyn Error>> {
-        let n = input.num_rows();
-        let exposure = parse_f64_json(col_str(&input, 0)?)?;
-        let instrument = parse_f64_matrix(col_str(&input, 1)?)?;
-        let outcome = parse_f64_json(col_str(&input, 2)?)?;
-        let covariates = if input.num_columns() > 3 && !col_str(&input, 3)?.is_empty() {
-            parse_f64_matrix(col_str(&input, 3)?)?
-        } else {
-            vec![]
-        };
-        let r = crate::train::iv::two_stage_ls(&exposure, &instrument, &outcome, &covariates)?;
-        let json = serde_json::json!({
-            "beta": r.beta, "se": r.se, "t_stat": r.t_stat, "p_value": r.p_value,
-            "f_stat": r.f_stat, "n": r.n, "n_instruments": r.n_instruments,
-        })
-        .to_string();
-        let out = StringArray::from(vec![Some(json); n]);
-        Ok(Arc::new(out))
+        if !(3..=4).contains(&input.num_columns()) {
+            return Err(
+                "ml_iv_2sls expects exposure, instruments, outcome and optional covariates".into(),
+            );
+        }
+        let columns = input
+            .columns()
+            .iter()
+            .map(|a| {
+                a.as_any()
+                    .downcast_ref::<StringArray>()
+                    .ok_or("expected VARCHAR column")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut results = Vec::with_capacity(input.num_rows());
+        for row in 0..input.num_rows() {
+            if columns.iter().any(|a| a.is_null(row)) {
+                return Err("NULL parameter".into());
+            }
+            let exposure = parse_f64_json(columns[0].value(row))?;
+            let instrument = parse_f64_matrix(columns[1].value(row))?;
+            let outcome = parse_f64_json(columns[2].value(row))?;
+            let covariates = match columns.get(3).map(|a| a.value(row)) {
+                Some(s) if !s.is_empty() => parse_f64_matrix(s)?,
+                _ => vec![],
+            };
+            let r = crate::train::iv::two_stage_ls(&exposure, &instrument, &outcome, &covariates)?;
+            let json = serde_json::json!({
+                "beta": r.beta, "se": r.se, "t_stat": r.t_stat, "p_value": r.p_value,
+                "f_stat": r.f_stat, "n": r.n, "n_instruments": r.n_instruments,
+            })
+            .to_string();
+            results.push(json);
+        }
+        Ok(Arc::new(StringArray::from(results)))
     }
 
     fn signatures() -> Vec<ArrowFunctionSignature> {
@@ -832,6 +850,30 @@ impl VArrowScalar for MvmrStrengthFn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iv_rows_are_independent() {
+        let batch = |last: Option<&str>| {
+            let column = |values| Arc::new(StringArray::from(values)) as ArrayRef;
+            RecordBatch::try_from_iter([
+                ("x", column(vec![Some("[1,3,2,5,4,7]"); 2])),
+                ("z", column(vec![Some("[[1],[2],[3],[4],[5],[6]]"); 2])),
+                ("y", column(vec![Some("[1,2,1,6,5,7]"), last])),
+            ])
+            .unwrap()
+        };
+        let input = batch(Some("[7,5,6,1,2,1]"));
+        let out = Iv2SlsFn::invoke(&(), input.clone()).unwrap();
+        let values = out.as_any().downcast_ref::<StringArray>().unwrap();
+        for (i, expected) in [11.0 / 9.0, -11.0 / 9.0].into_iter().enumerate() {
+            let v: serde_json::Value = serde_json::from_str(values.value(i)).unwrap();
+            assert!((v["beta"].as_f64().unwrap() - expected).abs() < 1e-12);
+        }
+        assert!(Iv2SlsFn::invoke(&(), batch(Some("bad"))).is_err());
+        assert!(Iv2SlsFn::invoke(&(), batch(None)).is_err());
+        assert!(Iv2SlsFn::invoke(&(), input.project(&[0, 1]).unwrap()).is_err());
+        assert!(Iv2SlsFn::invoke(&(), input.slice(0, 0)).unwrap().is_empty());
+    }
 
     #[test]
     fn test_ols_perfect_fit() {
