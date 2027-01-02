@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 45 macros. The complete set has 91 entry points and 22 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 46 macros. The complete set has 92 entry points and 22 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -737,6 +737,17 @@ at the statistic as in `tseries::adf.test`. Sample sizes outside the grid use
 the nearest endpoint. `p_range` reports `below` for P < 0.01 and `above` for
 P > 0.99, with `p_value` clipped to the indicated bound. Otherwise it returns
 `within`. This procedure uses a fixed lag count throughout the regression.
+
+## Continuous threshold regression
+
+After loading `ml`, `core.sql` and `fit.sql`, pass the exposure, outcome and a grid of distinct interior knots. A single knot fits a prespecified model. The optional fourth argument is a list of numeric adjustment **columns**. Aggregate every column in the same unique row-key order. Use finite, complete data with at least three distinct exposures and positive residual degrees of freedom. Invalid knots, singular designs and numerically perfect fits fail the query.
+
+```sql
+SELECT knot, at_knot, slope_left, slope_right, se_left, se_right, residual_ss, fit_rank
+FROM ml_stat_threshold([1,2,3,4,5,6,7],[1,3,2,5,8,9,13],[3,4,5]);
+```
+
+Each row is a separate unweighted Gaussian OLS fit on the same observations. At knot `k`, the two predictors are `min(x-k,0)` and `max(x-k,0)`. The intercept `at_knot` is the fitted value at `k` with adjustment columns set to zero. The example ranks knot 3 first with slopes 0.5 and 2.5. `fit_rank` orders by increasing residual sum of squares, then smaller knot for exact ties. Keep `knot` with the original OLS `report` to reconstruct the design. The report includes fitted values, residuals and coefficients in input order (intercept, left, right, then adjustments). Its overall F test compares against an intercept-only model. It does not test for a breakpoint. Standard errors condition on a fixed knot. Searching the grid introduces selection uncertainty that these errors do not cover.
 
 ## Bivariate Granger F test
 
