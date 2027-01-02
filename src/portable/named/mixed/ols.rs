@@ -23,7 +23,8 @@ pub(super) fn solve(
     json: &str,
     detailed: bool,
 ) -> Res<(Fit, Option<super::diagnostics::Geometry>)> {
-    let (design, width) = ols_design(json)?;
+    let (design, options) = ols_design(json)?;
+    let width = options.width;
     let Design {
         gvif_blocks,
         columns,
@@ -49,7 +50,7 @@ pub(super) fn solve(
         return Err("rank deficient or ill-conditioned design".into());
     }
     let b = svd.solve(&y, 0.)?;
-    let fitted = x * &b;
+    let fitted = &x * &b;
     let residual = &y - &fitted;
     let rss = residual.norm_squared();
     if !rss.is_normal() || rss / total <= 1e-24 {
@@ -142,6 +143,44 @@ pub(super) fn solve(
         "rules": rules,
         "missing_cells": missing
     });
+    if let Some(ids) = options.anova {
+        // QR in input order partitions the fitted SS. For each adjusted test
+        // whiten the block with its own covariance factor, as for f_last.
+        let mut effects = y.clone();
+        x.qr().q_tr_mul(&mut effects);
+        let mut tests = Vec::new();
+        let mut start = 0;
+        while start < p {
+            let k = ids[start..]
+                .iter()
+                .take_while(|&&id| id == ids[start])
+                .count();
+            let r = factors.rows(start, k).transpose().qr().r();
+            let partial = r
+                .transpose()
+                .solve_lower_triangular(&b.rows(start, k))
+                .ok_or("singular ANOVA block")?
+                .norm_squared();
+            for (kind, ss) in [
+                ("I", effects.rows(start, k).norm_squared()),
+                ("III", partial),
+            ] {
+                let statistic = (ss / k as f64) / (rss / df as f64);
+                if !statistic.is_finite() {
+                    return Err("invalid ANOVA statistic".into());
+                }
+                let prob = beta_reg(df as f64 / 2., k as f64 / 2., 1. / (1. + ss / rss));
+                let eta = ss / (ss + rss);
+                if !(0.0..=1.).contains(&prob) || !eta.is_finite() {
+                    return Err("invalid ANOVA inference".into());
+                }
+                tests.push(json!({"block_id":ids[start],"ss_type":kind,"df":k,"ss":ss,"f_statistic":statistic,"p_value":prob,"partial_eta_squared":eta}));
+            }
+            start += k;
+        }
+        report["anova"] = json!(tests);
+        report["residual_ss"] = json!(rss);
+    }
     if let Some(ids) = gvif_blocks {
         report["gvif"] = super::gvif::compute(&ids, factors.transpose())?;
     }
@@ -248,6 +287,25 @@ mod tests {
             req["f_last"] = bad;
             assert!(fit_ols(&req.to_string()).is_err());
         }
+        Ok(())
+    }
+    #[test]
+    fn anova_blocks_are_opt_in() -> Res<()> {
+        let mut req = json!({"columns":["x","z"],"rows":[[0,0],[0,1],[1,0],[1,1],[2,1]],"target":[0,1,2,4,3],"f_last":1});
+        assert!(fit_ols(&req.to_string())?.report.get("anova").is_none());
+        for bad in [json!(null), json!([1]), json!([1, 3]), json!([1, 1])] {
+            req["anova_blocks"] = bad;
+            assert!(fit_ols(&req.to_string()).is_err());
+        }
+        req["anova_blocks"] = json!([1, 2]);
+        let report = fit_ols(&req.to_string())?.report;
+        assert_eq!(report["anova"][3]["ss_type"], "III");
+        assert!(
+            (report["anova"][3]["f_statistic"].as_f64().unwrap()
+                - report["f_test"]["statistic"].as_f64().unwrap())
+            .abs()
+                < 1e-10
+        );
         Ok(())
     }
     #[test]

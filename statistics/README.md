@@ -15,7 +15,7 @@ LOAD '/absolute/path/to/ml.duckdb_extension';
 FROM ml_stat_cox_ph(['x'],[1,1,2,2,3,3,4,4],[1,1,1,0,1,1,1,0],[[1],[0],[0],[1],[1],[0],[0],[1]],'log');
 ```
 
-The second loader adds 46 macros. The complete set has 92 entry points and 22 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
+The second loader adds 47 macros. The complete set has 93 entry points and 22 internal `ml_stat__*` helpers. Pass aligned lists ordered by a stable unique subject key. Materialize a report before deriving multiple tables. For native artifacts use `ml_predict_mixed` or `ml_ols_intervals`. The SQL scoring interfaces consume the matching SQL fit report and dictionary for offline prediction. Keep those paired. Scoring does not restore the training registry or refit a model.
 
 ## Tests
 
@@ -737,6 +737,19 @@ at the statistic as in `tseries::adf.test`. Sample sizes outside the grid use
 the nearest endpoint. `p_range` reports `below` for P < 0.01 and `above` for
 P > 0.99, with `p_value` clipped to the indicated bound. Otherwise it returns
 `within`. This procedure uses a fixed lag count throughout the regression.
+
+## Two-way ANOVA and ANCOVA
+
+`ml_stat_factorial(y, a, b, adjust0 := [], type0 := 'I')` fits two crossed factors with their interaction and optional additive numeric covariates. Supply each covariate as one list. Factor labels are compared as strings. Use complete observations in the same order throughout. Both factors need at least two levels and every cell must be represented. The OLS engine rejects rank deficiency, ill-conditioning, perfect fits and nonpositive residual degrees of freedom.
+
+```sql
+FROM ml_stat_factorial([2,3,1,7,4,6,3,5,6],[1,1,1,1,2,2,2,2,2],[1,1,1,2,1,1,2,2,2]);
+FROM ml_stat_factorial([2,3,1,7,4,6,3,5,6],[1,1,1,1,2,2,2,2,2],[1,1,1,2,1,1,2,2,2],[[2,4,1,3,5,1,4,2,1]],'III');
+```
+
+Type I tests terms sequentially in the order A, B, each covariate, A:B. Swapping A and B can change their tests. Type III tests each block conditional on all others, using sum-to-zero contrasts and equal weighting of factor levels. Both use the full model error mean square. Each term row includes residual degrees of freedom, residual SS, MSE, F, its upper-tail probability and partial eta squared (term SS divided by term SS plus residual SS). The model assumes independent observations, common slopes and constant error variance.
+
+Requires a build supporting `anova_blocks` in `ml_ols_summary`. For a custom numeric design, supply one consecutive block ID per column, starting at 1 with at least two blocks (for example `[1,1,2]`). The optional `anova` array reports sequential and adjusted tests of those columns. Adjusted main effects depend on the chosen coding when interactions are present.
 
 ## Continuous threshold regression
 

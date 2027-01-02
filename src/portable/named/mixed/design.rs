@@ -21,6 +21,8 @@ struct Request {
     slope_cov: bool,
     #[serde(default, deserialize_with = "blocks")]
     gvif_blocks: Option<Vec<usize>>,
+    #[serde(default, deserialize_with = "blocks")]
+    anova_blocks: Option<Vec<usize>>,
 }
 
 fn blocks<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<usize>>, D::Error> {
@@ -51,7 +53,11 @@ pub(super) struct Design {
     pub means: DVector<f64>,
     pub scales: DVector<f64>,
 }
-pub(super) fn ols_design(json: &str) -> Res<(Design, Option<usize>)> {
+pub(super) struct OlsOptions {
+    pub width: Option<usize>,
+    pub anova: Option<Vec<usize>>,
+}
+pub(super) fn ols_design(json: &str) -> Res<(Design, OlsOptions)> {
     let r: Request = serde_json::from_str(json)?;
     if r.slope_cov {
         return Err("slope_cov requires logistic or Cox summary".into());
@@ -65,7 +71,11 @@ pub(super) fn ols_design(json: &str) -> Res<(Design, Option<usize>)> {
             return Err("f_last requires 1..p trailing numeric design columns".into());
         }
     }
-    Ok((prepare_design(r, "linear_regression")?, width))
+    let options = OlsOptions {
+        width,
+        anova: r.anova_blocks.clone(),
+    };
+    Ok((prepare_design(r, "linear_regression")?, options))
 }
 
 fn lr_width<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
@@ -88,14 +98,21 @@ pub(super) fn logit_design(json: &str) -> Res<(Design, Option<usize>, bool)> {
 }
 
 fn prepare_design(r: Request, algo: &str) -> Res<Design> {
-    if let Some(ids) = &r.gvif_blocks {
+    if r.anova_blocks.is_some() && algo != "linear_regression" {
+        return Err("anova_blocks requires OLS".into());
+    }
+    for (key, ids) in [
+        ("gvif_blocks", &r.gvif_blocks),
+        ("anova_blocks", &r.anova_blocks),
+    ] {
+        let Some(ids) = ids else { continue };
         if !r.categorical.is_empty()
             || ids.len() != r.columns.len()
             || ids.first() != Some(&1)
             || ids.last() == Some(&1)
             || ids.windows(2).any(|w| w[1] < w[0] || w[1] - w[0] > 1)
         {
-            return Err("gvif_blocks requires numeric design columns with consecutive term IDs starting at 1 and at least two terms".into());
+            return Err(format!("{key} requires numeric design columns with consecutive term IDs starting at 1 and at least two terms").into());
         }
     }
     let n = r.rows.len();

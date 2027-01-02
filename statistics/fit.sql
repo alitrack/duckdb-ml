@@ -22,3 +22,4 @@
 .read methods/ses_fit.sql
 .read methods/mean_fit.sql
 .read methods/threshold.sql
+.read methods/factorial.sql
